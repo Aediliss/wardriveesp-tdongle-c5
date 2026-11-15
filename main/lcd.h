@@ -53,6 +53,15 @@ bool lcd_probe_waveshare(bool stored);
 /// when the FT6336 touch chip, the AXP2101 power chip and the TCA9554 expander all answer with their own IDs. Never
 /// touches a screen pin unless they do. Keeps the I2C bus (touch, battery) and the panel when it is one.
 bool lcd_probe_ws35(void);
+/// LilyGO T-Dongle C5 (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5 builds only, false otherwise): opens its bus and keeps its
+/// 160x80 ST7735S. No hardware gate: the build is the identity.
+bool lcd_probe_tdongle(void);
+/// The T-Dongle's APA102 RGB LED (on the panel's bus wires), one frame, 0-255 per channel. A no-op on other boards.
+void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b);
+/// An alert banner is on the screen now.
+bool lcd_alert_showing(void);
+/// Button boards: the next page (dashboard, channels, board).
+void lcd_page_next(void);
 /// The S3 3.5's battery through its AXP2101: false when no battery is connected (or on any other board).
 bool lcd_battery(int *pct, int *mv);
 /// What a touch on the screen asks for (touch boards only); the firmware acts on it so the LED and the saved

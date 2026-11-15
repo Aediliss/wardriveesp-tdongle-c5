@@ -82,7 +82,11 @@ static const char *TAG = "WardriveESP";
 #define FW_VERSION     "1.7.8"
 // Shown by `info` and the boot log only. Never part of FW_VERSION: the apps compare versions number by number, so
 // "1.6.6-dev" would read as 1.6.0 and get offered the published firmware as an "update".
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+#define FW_TAG         " tdongle"
+#else
 #define FW_TAG         ""
+#endif
 #define NAME_PREFIX    "WardriveESP"
 
 // Wi-Fi radar (CSI, PROTOCOL.md "Wi-Fi radar (CSI)", experimental): ESP32-C5 and ESP32-C6 only for now. Every other
@@ -2582,7 +2586,7 @@ static const char *reset_reason_name(esp_reset_reason_t r) {
 typedef enum { BOARD_NONE = 0, BOARD_CRUMB, BOARD_GHOSTBOARD, BOARD_POLTERGEIST,
                BOARD_BISCUIT_PRO, BOARD_BISCUIT_ULTRA, BOARD_BISCUIT_DUAL, BOARD_KOKO_V8,
                BOARD_MINI_V3, BOARD_AWOK_DUAL_C5, BOARD_WS_C6_LCD147,
-               BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35 } board_t;
+               BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35, BOARD_TDONGLE_C5 } board_t;
 typedef struct { const char *id, *name; int led_gpio, pixels; } board_def_t;
 static const board_def_t BOARDS[] = {
     [BOARD_NONE]          = { NULL, "generic", -1, 0 },
@@ -2608,6 +2612,9 @@ static const board_def_t BOARDS[] = {
     [BOARD_WS_C5_LCD147]  = { "waveshare_c5_lcd147", "Waveshare ESP32-C5-LCD-1.47", 8, 1 },
     // ESP32-S3: told apart by its I2C chips (touch, AXP2101, TCA9554; lcd_probe_ws35). 320x480 touch screen, no LED.
     [BOARD_WS_S3_TOUCH35] = { "waveshare_s3_touch_lcd35", "Waveshare ESP32-S3-Touch-LCD-3.5", -1, 0 },
+    // T-Dongle C5 builds only (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5): one APA102 on the screen's bus wires (data 2,
+    // clock 7), driven by lcd_apa102_show rather than the RMT, so no LED GPIO of its own here.
+    [BOARD_TDONGLE_C5]    = { "tdongle_c5", "LilyGO T-Dongle C5", -1, 1 },
 };
 static board_t s_board = BOARD_NONE;
 static bool board_is_awok(void) { return s_board == BOARD_AWOK_DUAL_C5; }
@@ -2635,10 +2642,12 @@ static volatile bool     s_led_stealth = false;                 // ring fully da
 static volatile bool     s_led_paused = false;                  // pinsense has the pin
 static volatile bool     s_led_quit = false;                    // led_stop: blank the ring and end the task
 static bool              s_led_rgb_order = false;               // the pixel takes red first (Waveshare 1.47), not GRB
+static bool              s_led_apa102 = false;                  // T-Dongle C5: one APA102 on the screen's bus
 
 static uint32_t led_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
 static void led_show(uint8_t px[LED_MAX][3]) {
+    if (s_led_apa102) { lcd_apa102_show(px[0][0], px[0][1], px[0][2]); return; }
     static uint8_t grb[LED_MAX * 3];   // the RMT driver keeps reading this after rmt_transmit returns: never a stack buffer
     const int a = s_led_rgb_order ? 0 : 1, b = 1 - a;
     for (int i = 0; i < s_led_n; i++) { grb[i * 3] = px[i][a]; grb[i * 3 + 1] = px[i][b]; grb[i * 3 + 2] = px[i][2]; }
@@ -2826,6 +2835,12 @@ static void led_start(int gpio, int pixels) {
         lcd_set_stealth(s_led_stealth);
         nvs_close(h);
     }
+    if (s_led_apa102) {   // no RMT: the frames go out on the screen's bus (lcd_apa102_show)
+        s_led_gpio = gpio;
+        s_led_n = 1;
+        if (xTaskCreate(led_task, "wd_led", 4096, NULL, 1, &s_led_task) != pdPASS) { s_led_n = 0; ESP_LOGW(TAG, "LED task create failed"); }
+        return;
+    }
     rmt_tx_channel_config_t cc = led_channel_config(gpio);
     rmt_bytes_encoder_config_t ec = {
         .bit0 = { .level0 = 1, .duration0 = 10, .level1 = 0, .duration1 = 38 },
@@ -2850,8 +2865,8 @@ static void led_stop(void) {
     for (int i = 0; i < 30 && s_led_quit; i++) vTaskDelay(pdMS_TO_TICKS(LED_FRAME_MS));
     if (s_led_quit) { s_led_quit = false; ESP_LOGW(TAG, "LED task didn't stop"); return; }
     vTaskDelay(pdMS_TO_TICKS(2));   // let it finish deleting itself
-    if (!s_led_paused) { rmt_disable(s_led_chan); rmt_del_channel(s_led_chan); }
-    rmt_del_encoder(s_led_enc);
+    if (!s_led_paused && s_led_chan) { rmt_disable(s_led_chan); rmt_del_channel(s_led_chan); }
+    if (s_led_enc) rmt_del_encoder(s_led_enc);
     s_led_chan = NULL; s_led_enc = NULL; s_led_task = NULL;
     s_led_paused = false;
     s_led_fx = LED_IDLE;
@@ -2880,6 +2895,63 @@ __attribute__((unused)) static void on_touch(lcd_touch_ev_t ev) {
         lcd_set_stealth(s_led_stealth);
     }
 }
+
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+// ── T-Dongle C5 button: BOOT on GPIO 28, low when pressed (a strapping pin, free once the app runs) ──
+//   tap         wake from stealth, else end the alert showing, else the next screen page
+//   double tap  LED brightness 10 → 25 → 50 → 100 %, saved
+//   hold 1 s    stealth on/off, saved (screen and LED dark)
+#define TD_BTN_GPIO   28
+#define TD_POLL_MS    15
+#define TD_HOLD_MS    1000
+#define TD_DOUBLE_MS  320
+static void td_tap(void) {
+    if (s_led_stealth) { on_touch(LCD_TOUCH_STEALTH); return; }
+    if (lcd_alert_showing() || s_led_fx != LED_IDLE) { on_touch(LCD_TOUCH_DISMISS); return; }
+    lcd_page_next();
+}
+static void td_double(void) {
+    static const uint8_t STEPS[] = { 10, 25, 50, 100 };
+    uint8_t next = STEPS[0];
+    for (size_t i = 0; i < sizeof(STEPS); i++) if (STEPS[i] > s_led_bright) { next = STEPS[i]; break; }
+    s_led_bright = next;
+    led_save();
+    char label[13];
+    snprintf(label, sizeof(label), "LED %u%%", (unsigned)next);
+    lcd_alert(label, 1200, false, 0x00E5FF, false);
+}
+static void td_button_task(void *arg) {
+    (void)arg;
+    gpio_config_t io = { .pin_bit_mask = 1ULL << TD_BTN_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
+    gpio_config(&io);
+    bool was = false, held = false;
+    int stable = 0, taps = 0;
+    uint32_t down_at = 0, up_at = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(TD_POLL_MS));
+        bool raw = gpio_get_level(TD_BTN_GPIO) == 0;
+        stable = raw == was ? 0 : stable + 1;
+        uint32_t now = led_ms();
+        if (stable >= 2) {   // two polls in a row (30 ms) the other way: a real edge
+            was = raw;
+            stable = 0;
+            if (was) { down_at = now; held = false; }
+            else if (!held) { taps++; up_at = now; }
+        }
+        if (was && !held && now - down_at >= TD_HOLD_MS) {
+            held = true;
+            taps = 0;
+            ESP_LOGI(TAG, "button: hold");
+            on_touch(LCD_TOUCH_STEALTH);
+        }
+        if (!was && taps && now - up_at >= TD_DOUBLE_MS) {
+            ESP_LOGI(TAG, "button: %s", taps > 1 ? "double tap" : "tap");
+            if (taps > 1) td_double(); else td_tap();
+            taps = 0;
+        }
+    }
+}
+#endif
 
 // `led <event> [rrggbb] [seconds]`, `led bright <0-100>`, `led stealth on|off`, `led` alone for the state.
 static void cmd_led(const char *arg) {
@@ -3062,6 +3134,10 @@ static bool board_pin_busy(int gpio) {
         static const int8_t WS5[] = { 4, 5, 6, 7, 8, 10, 23, 24, 26 };
         for (size_t i = 0; i < sizeof(WS5); i++) if (WS5[i] == gpio) return true;
     }
+    if (s_board == BOARD_TDONGLE_C5) {   // backlight, panel reset/DC/CS, bus + LED, TF CS, button
+        static const int8_t TD[] = { 0, 1, 2, 3, 6, 7, 10, 23, 28 };
+        for (size_t i = 0; i < sizeof(TD); i++) if (TD[i] == gpio) return true;
+    }
     if (s_board == BOARD_WS_S3_TOUCH35) {   // screen, I2C, microSD (SD_MMC), audio, camera
         static const int8_t WS35[] = { 1, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 21, 38, 39, 40, 41, 42, 45, 46, 47, 48 };
         for (size_t i = 0; i < sizeof(WS35); i++) if (WS35[i] == gpio) return true;
@@ -3195,6 +3271,9 @@ static board_t board_detect(void) {
 #if CONFIG_IDF_TARGET_ESP32C6
     if (s_is_ghost) return BOARD_GHOSTBOARD;
     if (s_has_ws) return BOARD_WS_C6_LCD147;
+#endif
+#if CONFIG_IDF_TARGET_ESP32C5 && CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+    return BOARD_TDONGLE_C5;
 #endif
 #if CONFIG_IDF_TARGET_ESP32C5
     if (s_gauge_i2c) return s_has_lcd ? BOARD_KOKO_V8 : BOARD_CRUMB;
@@ -3352,7 +3431,7 @@ static void board_caps_set(const board_def_t *b) {
         // hardware (no firmware updates). It says board=generic, which every app counts as ours, and its real id as
         // model= (read only when board= is missing). board_name= still names it.
         bool newer = b == &BOARDS[BOARD_WS_C6_LCD147] || b == &BOARDS[BOARD_WS_C5_LCD147] ||
-                     b == &BOARDS[BOARD_WS_S3_TOUCH35];
+                     b == &BOARDS[BOARD_WS_S3_TOUCH35] || b == &BOARDS[BOARD_TDONGLE_C5];
         int n = newer ? snprintf(caps, sizeof(caps), "board=generic model=%s board_name=", b->id)
                       : snprintf(caps, sizeof(caps), "board=%s board_name=", b->id);
         int start = n;
@@ -3364,10 +3443,14 @@ static void board_caps_set(const board_def_t *b) {
 
 // Boot: the battery gauge (if any), the board's identity, and its LED ring when the identity names one.
 static void board_init(void) {
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+    s_has_lcd = lcd_probe_tdongle();   // no gauge on it, and the other boards' probes would drive its pins
+#else
     heap_check("boot: before gauge probe");
     (void)crumb_gauge_probe();   // battery level and the I2C scan, whatever the board turns out to be
     heap_check("boot: after gauge probe");
-#if CONFIG_IDF_TARGET_ESP32C5
+#endif
+#if CONFIG_IDF_TARGET_ESP32C5 && !CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
     s_has_disp = !s_gauge_i2c && display_probe(POLT_SDA, POLT_SCL);
     s_has_lcd = s_gauge_i2c && lcd_probe_koko();
     s_has_mini = !s_gauge_i2c && !s_has_disp && lcd_probe_mini(stored_board_is("marauder_mini_v3"));
@@ -3406,7 +3489,18 @@ static void board_init(void) {
     // bench 2026-11-05: red and green came out swapped as GRB
     s_led_rgb_order = s_board == BOARD_WS_C6_LCD147 || s_board == BOARD_WS_C5_LCD147;
 #endif
-    if (b->pixels) led_start(b->led_gpio, b->pixels);
+    if (b->pixels && s_board != BOARD_TDONGLE_C5) led_start(b->led_gpio, b->pixels);
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+    // The screen first: it brings up the bus and the lock the LED frames take, then the LED (which loads the saved
+    // brightness and stealth and hands stealth to the screen), then the button.
+    if (s_board == BOARD_TDONGLE_C5 && s_has_lcd) {
+        lcd_start(b->name, FW_VERSION, lcd_fill);
+        sdrun_init(b->id, b->name, FW_VERSION);   // the TF slot on the screen's bus, mounted in the background
+        s_led_apa102 = true;
+        led_start(-1, 1);
+        if (xTaskCreate(td_button_task, "wd_btn", 3072, NULL, 2, NULL) != pdPASS) ESP_LOGW(TAG, "button task create failed");
+    }
+#endif
 #if CONFIG_IDF_TARGET_ESP32C6
     // Ghost Board: built-in GPS (GPIO 2) and a microSD slot on its own bus (GhostESP's sdkconfig.ghostboard: SPI CS 23,
     // CLK 19, MISO 20, MOSI 18).
@@ -4753,7 +4847,7 @@ static void ext_build(void) {
 #endif
     bool screen = s_board == BOARD_KOKO_V8 || s_board == BOARD_MINI_V3 || s_board == BOARD_AWOK_DUAL_C5 ||
                   s_board == BOARD_POLTERGEIST || s_board == BOARD_WS_C6_LCD147 || s_board == BOARD_WS_C5_LCD147 ||
-                  s_board == BOARD_WS_S3_TOUCH35;
+                  s_board == BOARD_WS_S3_TOUCH35 || s_board == BOARD_TDONGLE_C5;
     uint8_t *b = s_ext + 2;
     memset(b, 0, 6);
     s_ext[0] = EXT_UUID16 & 0xFF; s_ext[1] = EXT_UUID16 >> 8;

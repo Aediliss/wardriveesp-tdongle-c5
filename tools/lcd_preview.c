@@ -32,6 +32,7 @@ static void save(const char *dir, const char *name, lcd_frame_t *f) {
     f->w = 240; f->h = 320; save1(dir, name, f);
     f->w = 172; f->h = 320; save1(dir, name, f);
     f->w = 128; f->h = 128; save1(dir, name, f);
+    f->w = 160; f->h = 80; save1(dir, name, f);   // T-Dongle C5
     f->w = 320; f->h = 480; f->touch = true; save1(dir, name, f);   // the S3 3.5 has touch
     f->touch = false;
 }
@@ -40,6 +41,8 @@ static void save(const char *dir, const char *name, lcd_frame_t *f) {
 static void save_pages(const char *dir, const char *name, lcd_frame_t *f) {
     char n[64];
     f->w = 320; f->h = 480; f->touch = true;
+    for (int p = 1; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
+    f->w = 160; f->h = 80;   // T-Dongle C5: the same pages a button press away
     for (int p = 1; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
     f->page = 0; f->touch = false;
 }
@@ -108,6 +111,8 @@ int main(int argc, char **argv) {
     save(dir, "6-alert-toy", &f);
     f.now += 900;
     save(dir, "7-alert-toy-later", &f);
+    strcpy(f.alert, "LED 50%");
+    save(dir, "7b-led-brightness", &f);
 
     f.alerting = false;
     f.st.ota = true;
