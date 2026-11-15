@@ -19,9 +19,6 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "esp_efuse.h"
-#include "esp_rom_gpio.h"
-#include "soc/gpio_sig_map.h"
-#include "soc/spi_periph.h"
 #if CONFIG_IDF_TARGET_ESP32S3
 #include "driver/i2c_master.h"
 #include "esp_lcd_panel_io.h"
@@ -40,7 +37,7 @@ __attribute__((unused)) static const pins_t PINS_WS147 = { 5, 6, 7, 14, 15, 21, 
 // Waveshare ESP32-C5-LCD-1.47: the same board on the C5, panel CS 23 / DC 24 / reset 26 (backlight on 10).
 __attribute__((unused)) static const pins_t PINS_WS147_C5 = { 5, 6, 7, 23, 24, 26, -1, 4 };
 // LilyGO T-Dongle C5: panel and TF slot share SCLK 6 / MOSI 2, the card's MISO on 7; panel CS 10 / DC 3 / reset 1,
-// backlight on 0. Its APA102 LED hangs off the same wires: data on MOSI 2, clock on MISO 7 (lcd_apa102_show).
+// backlight on 0. (Its APA102 LED has pins of its own, CI 4 / DI 5: lcd_apa102_show.)
 __attribute__((unused)) static const pins_t PINS_TDONGLE = { 7, 2, 6, 10, 3, 1, -1, 23 };
 static const pins_t *s_pins = &PINS_C5;
 #define PIN_MISO     (s_pins->miso)
@@ -549,13 +546,20 @@ bool lcd_probe_tdongle(void) {
 #endif
 }
 
-// The T-Dongle's APA102: data on the bus's MOSI (2), clock on its MISO (7). With the bus held (no panel or card
-// transfer can be on the wire), both pins are handed to plain GPIO output for one frame, then back to the SPI
-// peripheral through the GPIO matrix, which works whichever way the driver first routed them.
+// The T-Dongle's APA102 on its own two pins (LilyGO's pin_config.h: CI 4, DI 5), bit-banged: a start frame of zeros,
+// one LED frame (global brightness, then blue, green, red) and an end frame of ones.
+#define TD_LED_CI 4
+#define TD_LED_DI 5
 void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b) {
 #if CONFIG_IDF_TARGET_ESP32C5 && CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
-    if (!s_bus || s_panel != &TDONGLE) return;
-    const int di = PIN_MOSI, ci = PIN_MISO;
+    static bool ready;
+    if (!ready) {
+        gpio_config_t io = { .pin_bit_mask = (1ULL << TD_LED_CI) | (1ULL << TD_LED_DI), .mode = GPIO_MODE_OUTPUT };
+        gpio_config(&io);
+        gpio_set_level(TD_LED_CI, 0);
+        gpio_set_level(TD_LED_DI, 0);
+        ready = true;
+    }
     // The 5-bit global brightness takes the coarse part, so a dim color keeps all 8 bits per channel for its shade.
     int m = r > g ? (r > b ? r : b) : (g > b ? g : b);
     int gb = m ? (m * 31 + 254) / 255 : 0;
@@ -567,30 +571,17 @@ void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b) {
         k = g * 31 / gb; f[2] = (uint8_t)(k > 255 ? 255 : k);
         k = r * 31 / gb; f[3] = (uint8_t)(k > 255 ? 255 : k);
     }
-    lcd_bus_lock();
-    gpio_set_level(ci, 0);
-    gpio_set_direction(ci, GPIO_MODE_INPUT_OUTPUT);
-    esp_rom_gpio_pad_select_gpio(ci);
-    esp_rom_gpio_connect_out_signal(ci, SIG_GPIO_OUT_IDX, false, false);
-    esp_rom_gpio_pad_select_gpio(di);
-    esp_rom_gpio_connect_out_signal(di, SIG_GPIO_OUT_IDX, false, false);
-    gpio_set_direction(di, GPIO_MODE_OUTPUT);
     const uint8_t start[4] = { 0, 0, 0, 0 }, end[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
     const uint8_t *parts[3] = { start, f, end };
     for (int p = 0; p < 3; p++)
         for (int i = 0; i < 4; i++)
             for (int bit = 7; bit >= 0; bit--) {
-                gpio_set_level(di, (parts[p][i] >> bit) & 1);
+                gpio_set_level(TD_LED_DI, (parts[p][i] >> bit) & 1);
                 esp_rom_delay_us(1);
-                gpio_set_level(ci, 1);
+                gpio_set_level(TD_LED_CI, 1);
                 esp_rom_delay_us(1);
-                gpio_set_level(ci, 0);
+                gpio_set_level(TD_LED_CI, 0);
             }
-    // Back to the bus: MOSI out of the SPI peripheral, MISO an input feeding it again.
-    esp_rom_gpio_connect_out_signal(di, spi_periph_signal[HOST].spid_out, false, false);
-    gpio_set_direction(ci, GPIO_MODE_INPUT);
-    esp_rom_gpio_connect_in_signal(ci, spi_periph_signal[HOST].spiq_in, false);
-    lcd_bus_unlock();
 #else
     (void)r; (void)g; (void)b;
 #endif

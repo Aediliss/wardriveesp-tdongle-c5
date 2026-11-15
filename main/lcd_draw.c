@@ -1296,7 +1296,7 @@ static void tiny_sd_send(const lcd_frame_t *f) {
 }
 
 static void tiny_sd_sent(const lcd_frame_t *f) {
-    char runs[16], kb[16];
+    char runs[24], kb[16];
     background();
     sent_check(f, 36, 40, 26, 4);
     glow(&font_head, 72, 44, "SENT", C_TEAL, 2);
