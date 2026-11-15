@@ -1,0 +1,91 @@
+# WardriveESP 1.7.8: LilyGO T-Dongle C5 support (screen, LED, button)
+
+Changes to the 1.7.8 source zip from rocketgod.dev/WardriveESP. Take it whole, in part, or rewrite it however
+suits the codebase. It's MIT like the rest.
+
+**Status: still testing.** It runs on six T-Dongle C5s: five ESP32-C5 rev 1.2 and one rev 1.0. The screen, the LED and
+the button all work, and the dongles link and scan with Wardrive Go. I'm still running longer drives and watching memory
+(see "Memory" below).
+
+## What it does
+
+- **Screen** (0.96" ST7735S, 160x80, landscape): a new `tiny_*` layout set in `lcd_draw.c`, chosen when the panel is
+  under 100 px tall. It covers every branch of `lcd_draw_strip`:
+  - splash, dashboard, alerts, the toy alert, OTA progress, SD sending and SD sent;
+  - two extra pages, channels and board info, reached by `page` like the S3 3.5's swipe pages.
+  - `tools/lcd_preview.c` renders 160x80 too. See `docs/screens-160x80.png`.
+- **LED** (one APA102): the existing `led_task` effects engine, unchanged. Only `led_show` gains an APA102 output that
+  bit-bangs one frame, with the 5-bit global brightness carrying the coarse level. Reports `led=ring1`, so the app's
+  `led alert ...` patterns and colors play on it the way they do on the Biscuit Pro.
+- **Button** (BOOT, GPIO 28), polled and debounced. It reuses `on_touch`:
+  - tap: wake from stealth, else dismiss the alert, else the next page;
+  - double tap: `led bright` steps 10, 25, 50, 100 (saved);
+  - hold 1 s: stealth on/off (saved).
+- **TF slot**: on the screen's bus and handed to `sdrun_init` like the Koko/Mini slots. Untested with a card. Offline
+  runs need a GPS anyway (below).
+
+## How it's wired in
+
+- **Build-time board, not a fingerprint:** `CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5` (in `sdkconfig.defaults.tdongle_c5`).
+  - With it set, `board_init` skips the gauge probe and every C5 screen probe. On this board those would drive the
+    backlight (0), the panel reset (1) and the bus pins: `PINS_C5` has MOSI and MISO the other way round from the
+    T-Dongle, and CS 23 is the T-Dongle's TF select.
+  - `board_detect` returns `BOARD_TDONGLE_C5`.
+  - If you'd rather have a runtime fingerprint, the TF CS on 23 reads pulled up here (logged at boot). I haven't
+    worked out a signature that safely tells it apart from the Koko/AWOK/Mini, so I didn't try.
+- **Board id appended at the end of `board_t`**, so the advert's board byte for existing boards doesn't move. CAPS sends
+  `board=generic model=tdongle_c5` (it's in the "newer" list), `led=ring1`, `disp=160x80`. Added to the `screen` flag
+  in `ext_build` and to `board_pin_busy` (0-7, 10, 23, 28).
+- **Start order:** in `board_init`, `lcd_start`, then `sdrun_init`, then `led_start` (APA102 path, no RMT channel),
+  then the button task.
+- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays `1.7.8`, so the app's update check is unaffected.
+- **Diff by file:** `Kconfig.projbuild`, `lcd.c/.h`, `lcd_draw.c`, `wardrive_bridge.c` (about 110 lines),
+  `sdkconfig.defaults.tdongle_c5`, `tools/lcd_preview.c`.
+
+## Pins
+
+These are from LilyGO's own `examples/Factory/pin_config.h` in Xinyuan-LilyGO/T-Dongle-C5, and the hardware agrees.
+
+| Function | GPIO |
+|---|---|
+| LCD MOSI / SCK / CS / DC / RST | 2 / 6 / 10 / 3 / 1 |
+| LCD backlight | 0 (active low) |
+| TF CS / MISO | 23 / 7 (shares MOSI and SCK) |
+| APA102 CI / DI | 4 / 5 |
+| BOOT button | 28 |
+| Qwiic UART TX / RX | 11 / 12 |
+
+Panel settings: ST7735 init with inversion on, MADCTL `0xA0` (landscape, RGB), x offset 1, y offset 26.
+`CONFIG_WARDRIVEESP_TDONGLE_FLIP` uses `0x60` instead.
+
+Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wrong: it stays dark there.
+
+## Known issues and open questions
+
+- **Memory.** In a USB session, free heap is 31-35 KB now; the stock build showed 45 KB. One board's low-water mark hit
+  9 KB at some point while it was on Bluetooth, and it recovered. No reboots seen so far. If it gets tight, the
+  candidates are the LED task (4 KB stack, kept as upstream sized it) and the button task (3 KB). I haven't measured
+  their high-water marks yet.
+- **No GPS.** The only C5 GPS pin, `CONFIG_WARDRIVEESP_GPS_RX_GPIO` 4, is this board's LED clock, so the board is
+  marked busy there and the GPS stays off. The Qwiic port is on UART0 (11/12). Using it would mean moving the console
+  to USB-JTAG only and pointing the GPS at UART1 on 12/11. I didn't want to touch the UART link without knowing your
+  plans for it.
+- **The rev 1.0 (eco2) C5s** don't auto-reset into the ROM bootloader from esptool or the web flasher. You need to hold
+  BOOT while plugging in, then use `--before no-reset`. After the first flash, USB OTA (`ota begin` on the session)
+  avoids that.
+
+## Files
+
+- The whole change is the commits after the first one, which imports the untouched 1.7.8 zip. Compare `main` against
+  that first commit, or apply the `.patch` from the release with `git apply` inside the zip's `source/` directory.
+- Release assets: `-merged.bin` (full image, flash at 0x0), `-app.bin` (OTA), and the same `.patch`.
+- `docs/screens-160x80.png`: every scene rendered by `lcd_preview`.
+- `tools/wdusb.py`: a small host script for the USB session (`caps`, `cmd`, `ota`, `log`). It opens the port without
+  resetting the board.
+
+Build (ESP-IDF 5.5.6):
+
+```sh
+idf.py -B build-tdongle -D SDKCONFIG=build-tdongle/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.tdongle_c5" set-target esp32c5 build
+```
