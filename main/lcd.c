@@ -603,6 +603,10 @@ bool lcd_probe_tdisplay(void) {
 void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b) {
 #if CONFIG_IDF_TARGET_ESP32C5 && CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
     static bool ready;
+    static int last = -1;   // the frame on the LED now (0xRRGGBB), -1 = never sent
+    int now = (r << 16) | (g << 8) | b;
+    if (now == last) return;
+    last = now;
     if (!ready) {
         gpio_config_t io = { .pin_bit_mask = (1ULL << TD_LED_CI) | (1ULL << TD_LED_DI), .mode = GPIO_MODE_OUTPUT };
         gpio_config(&io);
@@ -1024,9 +1028,9 @@ void lcd_set_stealth(bool on) { s_stealth = on; }
 
 bool lcd_alert_showing(void) { return s_task && (int32_t)(s_alert_until - now_ms()) > 0; }
 
-// Button boards (T-Dongle C5): the dashboard, the channel page and the board page in turn.
+// Button boards (T-Dongle C5): the dashboard and the details page in turn.
 void lcd_page_next(void) {
     if (!s_task) return;
-    s_page = (uint8_t)((s_page + 1) % 3);
+    s_page = (uint8_t)((s_page + 1) % 2);
     xTaskNotifyGive(s_task);
 }

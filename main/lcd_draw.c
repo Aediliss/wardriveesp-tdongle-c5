@@ -1084,49 +1084,60 @@ static void mini_sd_sent(const lcd_frame_t *f) {
     sent_summary(f, 121);
 }
 
-// ── 160x80 (LilyGO T-Dongle C5): a landscape strip. The count on the left, what it adds up to on the right, the
-// band's activity along the bottom; two more pages a button press away ──
+// ── 160x80 (LilyGO T-Dongle C5): a landscape strip, read top to bottom. The header says who gets the data (the link),
+// the middle what has been found, the bottom line what the radio is doing right now (mode and channel, in words, so a
+// Bluetooth link is never mistaken for a Bluetooth scan), and a slim band strip under it. A second page, a button
+// press away, has the details ──
 static uint16_t mode_color(const lcd_status_t *st) {
     return !strcmp(st->mode, "BT") ? C_BLUE : !strcmp(st->mode, "CAP") ? C_MAG : !strcmp(st->mode, "CSI") ? C_AMBER : C_CYAN;
 }
 
-// The header row: what the board is doing in the link's color, the link dot at the right (pulsing while nobody holds
-// the board), a page number on the other pages.
+// The radio's job in words: "CAP" is capture mode, never a capture count.
+static const char *mode_words(const lcd_status_t *st) {
+    if (!strcmp(st->mode, "WIFI")) return "WI-FI SCAN";
+    if (!strcmp(st->mode, "CAP")) return "CAPTURE";
+    if (!strcmp(st->mode, "BT")) return "BLUETOOTH SCAN";
+    if (!strcmp(st->mode, "CSI")) return "WI-FI RADAR";
+    return st->mode[0] ? st->mode : "IDLE";
+}
+
+// Where the data goes: to a phone, to a USB host, onto the card, or nowhere.
+static const char *link_words(const lcd_status_t *st) {
+    return st->usb ? "USB LINKED" : st->ble ? "PHONE LINKED" : collecting(st) ? "SAVING TO SD" :
+           st->sd_wait_gps ? "NO GPS FIX" : "NOT LINKED";
+}
+
+// The header row: the link (dashboard) or the page's title, the link dot at the right (pulsing while nobody holds the
+// board), and on the details page the firmware version beside it.
 static void tiny_header(const lcd_frame_t *f, const char *title) {
     const lcd_status_t *st = &f->st;
     vgrad(0, 0, W, 15, C_HEAD0, C_HEAD1);
     hgrad(0, 15, W, 1, C_CYAN, C_MAG);
     uint16_t lc = link_color(st);
     bool linked = st->usb || st->ble;
-    if (title) text_ex(&font_small, 4, 12, title, 1, C_CYAN, C_MAG, HORIZ, 16);
-    else {
-        const char *state = st->usb ? "USB" : st->ble ? "BLUETOOTH" : collecting(st) ? "SAVING TO SD" :
-                            st->sd_wait_gps ? "NO GPS FIX" : st->no_slot ? "SCANNING" : "NOT SAVING";
-        text_ex(&font_small, 4, 12, state, 1, lc, lc, SOLID, 16);
-    }
-    if (f->page) {
-        char b[6];
-        snprintf(b, sizeof(b), "%u/3", f->page + 1);
-        text_r(&font_small, W - 15, 12, b, C_DIM);
-    }
+    if (title) {
+        text_ex(&font_small, 4, 12, title, 1, C_CYAN, C_MAG, HORIZ, 16);
+        if (!strcmp(title, "DETAILS")) text_r(&font_small, W - 16, 12, f->version, C_DIM);
+    } else text_ex(&font_small, 4, 12, link_words(st), 1, lc, lc, SOLID, 16);
     int pulse = linked ? 16 : (int)((f->now / 90) % 16);
     if (!linked && pulse > 8) pulse = 16 - pulse;
     circle(W - 7, 7, 5, 0, lc, linked ? 4 : pulse / 2);
     circle(W - 7, 7, 2, 0, lc, linked ? 16 : 8 + pulse);
 }
 
-// Channel activity bars between rows top and sb (the baseline): 14 for 2.4 GHz at the left, then 28 for 5 GHz.
-static void tiny_bars(const lcd_frame_t *f, int x0, int x1, int top, int sb, int bw24, int bw5) {
-    const int n5 = LCD_ACT_N - 14, gap = 4;
-    int w24 = 14 * (bw24 + 1), w5 = x1 - x0 - w24 - gap;
-    fill(x0, sb + 1, x1 - x0, 1, C_EDGE);
+// The band strip between rows top and sb (the baseline): 14 bars for 2.4 GHz, a gap, then 28 for 5 GHz. The channel
+// being scanned is the yellow one; the line above names it.
+static void tiny_bars(const lcd_frame_t *f, int x0, int x1, int top, int sb) {
+    const int n5 = LCD_ACT_N - 14, gap = 6;
+    int w24 = (x1 - x0 - gap) / 3, w5 = x1 - x0 - gap - w24;
     for (int i = 0; i < LCD_ACT_N; i++) {
-        int x = i < 14 ? x0 + i * (bw24 + 1) : x0 + w24 + gap + (i - 14) * w5 / n5;
-        int bw = i < 14 ? bw24 : bw5;
-        int hmax = sb - top, h = f->act[i] * hmax / 250;
-        if (i == f->cur) { if (h < 3) h = 3; vgrad(x, sb - h + 1, bw, h, C_YEL, C_AMBER); }
-        else if (f->act[i] < 6) fill(x, sb, bw, 1, C_FAINT);
-        else for (int y = 0; y < h; y++) fill(x, sb - y, bw, 1, mix(C_TEAL, C_MAG, y, hmax));
+        int xa = i < 14 ? x0 + i * w24 / 14 : x0 + w24 + gap + (i - 14) * w5 / n5;
+        int xb = i < 14 ? x0 + (i + 1) * w24 / 14 : x0 + w24 + gap + (i + 1 - 14) * w5 / n5;
+        int bw = xb - xa - 1 > 1 ? xb - xa - 1 : 1;
+        int hmax = sb - top + 1, h = f->act[i] * hmax / 250;
+        if (i == f->cur) { if (h < 3) h = 3; vgrad(xa, sb - h + 1, bw, h, C_YEL, C_AMBER); }
+        else if (f->act[i] < 6) fill(xa, sb, bw, 1, C_EDGE);
+        else for (int y = 0; y < h; y++) fill(xa, sb - y, bw, 1, mix(C_TEAL, C_MAG, y, hmax));
     }
 }
 
@@ -1135,75 +1146,64 @@ static void tiny_dashboard(const lcd_frame_t *f) {
     char b[24], o[12];
     background();
     tiny_header(f, NULL);
-    bool linked = st->usb || st->ble, col = collecting(st);
+    bool linked = st->usb || st->ble, col = collecting(st), bt = !strcmp(st->mode, "BT");
 
-    // Left: the big number (APs in range, or what this run saved while saving to the card) with its name above.
-    const char *bu = count_short(b, sizeof(b), col ? f->run : f->live);
-    text(&font_small, 4, 28, col ? "SAVED" : "IN RANGE", col ? C_MAG : C_DIM);
-    const lcd_font_t *nf = count_w(&font_num, b, bu) <= 98 ? &font_num : &font_head;
-    ap_count(nf, 3, nf == &font_num ? 59 : 54, b, bu);
+    // Left, big: what is around now. Bluetooth devices during a Bluetooth scan, this run's saved APs while saving to
+    // the card, APs in range otherwise.
+    const char *bu = count_short(b, sizeof(b), bt ? st->bt_devices : col ? f->run : f->live);
+    text(&font_small, 4, 28, bt ? "BT DEVICES" : col ? "SAVED" : "IN RANGE", col ? C_MAG : bt ? C_BLUE : C_DIM);
+    const lcd_font_t *nf = count_w(&font_num, b, bu) <= 92 ? &font_num : &font_head;
+    ap_count(nf, 3, 56, b, bu);
 
-    // Right: the run's other count, captures or Bluetooth devices, and the mode with its channel.
+    // Right: what this run added up to (sent to the phone, or only seen), then captures or runs waiting on the card.
     const int xr = W - 4;
     const char *ou = count_short(o, sizeof(o), col ? f->live : f->run);
     snprintf(b, sizeof(b), "%s%s", o, ou);
-    text_r(&font_small, xr, 28, linked ? "SENT" : col ? "NEAR" : "SEEN", C_DIM);
+    text_r(&font_small, xr, 28, linked ? "APS SENT" : col ? "IN RANGE" : "APS SEEN", C_DIM);
     text_r(&font_title, xr, 44, b, C_WHITE);
     b[0] = 0;
     uint16_t rc = C_MAG;
-    if (st->captures) snprintf(b, sizeof(b), "%lu CAP", (unsigned long)st->captures);
-    else if (!strcmp(st->mode, "BT")) { snprintf(b, sizeof(b), "%lu DEV", (unsigned long)st->bt_devices); rc = C_BLUE; }
+    if (st->captures) snprintf(b, sizeof(b), "%lu CAPTURED", (unsigned long)st->captures);
     else if (st->sd_waiting) { snprintf(b, sizeof(b), "%lu ON SD", (unsigned long)st->sd_waiting); rc = C_AMBER; }
     if (b[0]) text_r(&font_small, xr, 57, b, rc);
 
-    // Bottom: mode and channel, then the band.
-    uint16_t mc = mode_color(st);
-    const char *mode = st->mode[0] ? st->mode : "--";
-    if (st->channel && strcmp(st->mode, "BT")) snprintf(b, sizeof(b), "%s %u", mode, st->channel);
-    else snprintf(b, sizeof(b), "%s", mode);
-    fill_a(0, 61, W, 19, C_BLACK, 6);
-    text(&font_small, 4, 73, b, mc);
-    tiny_bars(f, 48, W - 2, 63, 77, 1, 2);
-}
-
-// Page 2: every channel, tall, with the band names and the channel being scanned.
-static void tiny_channels(const lcd_frame_t *f) {
-    const lcd_status_t *st = &f->st;
-    char b[24];
-    background();
-    tiny_header(f, "CHANNELS");
-    tiny_bars(f, 3, W - 3, 21, 68, 3, 3);
-    text(&font_small, 3, 79, "2.4", C_DIM);
-    text(&font_small, 3 + 14 * 4 + 4, 79, "5 GHZ", C_DIM);
-    if (st->channel && strcmp(st->mode, "BT")) {
-        snprintf(b, sizeof(b), "CH %u", st->channel);
-        text_r(&font_small, W - 3, 79, b, C_YEL);
+    // Bottom: the radio's job and its channel, then the band strip.
+    fill_a(0, 58, W, 22, C_BLACK, 7);
+    text(&font_small, 4, 69, mode_words(st), mode_color(st));
+    if (st->channel && !bt) {
+        snprintf(b, sizeof(b), "%u %s", st->channel, st->channel > 14 ? "5G" : "2.4G");
+        int nw = text_w(&font_small, b, 0);
+        text_r(&font_small, xr, 69, b, C_WHITE);
+        text_r(&font_small, xr - nw - 4, 69, "CH", C_DIM);
     }
+    tiny_bars(f, 4, W - 4, 71, 79);
 }
 
-// Page 3: which board, which firmware, who holds it, what this session added up to.
+// Page 2: the details. Who holds the board, what the session added up to, and how long it has been up (or the runs
+// waiting on the card).
 static void tiny_info(const lcd_frame_t *f) {
     const lcd_status_t *st = &f->st;
     char b[40], v[24];
     background();
-    tiny_header(f, "BOARD");
-    text(&font_small, 4, 29, "T-DONGLE C5", C_WHITE);
-    text_r(&font_small, W - 4, 29, f->version, C_CYAN);
+    tiny_header(f, "DETAILS");
     snprintf(b, sizeof(b), "%s", st->holder[0] ? st->holder : st->usb ? "USB host" : st->ble ? "phone" : "nobody");
-    text(&font_small, 4, 44, "LINK", C_DIM);
-    int room = W - 4 - (4 + text_w(&font_small, "LINK", 0) + 6);
+    text(&font_small, 4, 30, "LINKED TO", C_DIM);
+    int room = W - 4 - (4 + text_w(&font_small, "LINKED TO", 0) + 6);
     for (size_t n = strlen(b); n > 1 && text_w(&font_small, b, 0) > room; n--) { b[n - 2] = '.'; b[n - 1] = 0; }
-    text_r(&font_small, W - 4, 44, b, link_color(st));
+    text_r(&font_small, W - 4, 30, b, link_color(st));
     const char *u = count_short(v, sizeof(v), f->session);
     snprintf(b, sizeof(b), "%s%s", v, u);
-    text(&font_small, 4, 59, "SESSION APS", C_DIM);
-    text_r(&font_small, W - 4, 59, b, C_WHITE);
+    text(&font_small, 4, 45, "SESSION APS", C_DIM);
+    text_r(&font_small, W - 4, 45, b, C_WHITE);
+    snprintf(b, sizeof(b), "%lu", (unsigned long)st->captures);
+    text(&font_small, 4, 60, "CAPTURED", C_DIM);
+    text_r(&font_small, W - 4, 60, b, st->captures ? C_MAG : C_WHITE);
     uint32_t up = (f->now - f->t0) / 1000;
-    if (up >= 3600) snprintf(b, sizeof(b), "%luh %02lum", (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60));
-    else snprintf(b, sizeof(b), "%lum %02lus", (unsigned long)(up / 60), (unsigned long)(up % 60));
-    text(&font_small, 4, 74, st->sd_waiting ? "SD RUNS" : "UP", C_DIM);
     if (st->sd_waiting) snprintf(b, sizeof(b), "%lu waiting", (unsigned long)st->sd_waiting);
-    text_r(&font_small, W - 4, 74, b, st->sd_waiting ? C_AMBER : C_WHITE);
+    else if (up >= 3600) snprintf(b, sizeof(b), "%luh %02lum", (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60));
+    else snprintf(b, sizeof(b), "%lum %02lus", (unsigned long)(up / 60), (unsigned long)(up % 60));
+    text(&font_small, 4, 75, st->sd_waiting ? "SD RUNS" : "UPTIME", C_DIM);
+    text_r(&font_small, W - 4, 75, b, st->sd_waiting ? C_AMBER : C_WHITE);
 }
 
 static void tiny_splash(const lcd_frame_t *f) {
@@ -1314,8 +1314,7 @@ static void tiny_scene(const lcd_frame_t *f) {
     else if (f->st.sd_sent) tiny_sd_sent(f);
     else if (f->st.sd_send) tiny_sd_send(f);
     else if (f->now - f->t0 < 2200) tiny_splash(f);
-    else if (f->page == 1) tiny_channels(f);
-    else if (f->page == 2) tiny_info(f);
+    else if (f->page == 1) tiny_info(f);
     else tiny_dashboard(f);
 }
 

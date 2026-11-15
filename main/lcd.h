@@ -63,7 +63,7 @@ bool lcd_probe_tdisplay(void);
 void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b);
 /// An alert banner is on the screen now.
 bool lcd_alert_showing(void);
-/// Button boards: the next page (dashboard, channels, board).
+/// Button boards: the next page (dashboard, details).
 void lcd_page_next(void);
 /// The S3 3.5's battery through its AXP2101: false when no battery is connected (or on any other board).
 bool lcd_battery(int *pct, int *mv);

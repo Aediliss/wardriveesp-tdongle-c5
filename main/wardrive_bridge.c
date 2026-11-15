@@ -2677,6 +2677,7 @@ static volatile bool     s_led_quit = false;                    // led_stop: bla
 static bool              s_led_rgb_order = false;               // the pixel takes red first (Waveshare 1.47), not GRB
 static bool              s_led_apa102 = false;                  // T-Dongle C5: one APA102 (lcd_apa102_show)
 static bool              s_led_virtual = false;                 // T-Display C5: no LED, alerts go to the screen only
+static bool              s_led_alert_only = false;              // T-Dongle C5: dark unless an alert plays (no idle breath, no link swirl)
 
 static uint32_t led_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -2746,7 +2747,7 @@ static void led_task(void *arg) {
         // Idle, and the base the storm fades back into: a cosine-eased breath in the battery's color, stepped evenly to
         // the eye (gamma 2.2) and kept in float until dithering.
         float b = 0.5f - 0.5f * cosf(6.2831853f * (float)(now % BREATH_MS) / BREATH_MS);
-        float level = powf(0.23f + 0.30f * b, 2.2f) * scale;
+        float level = s_led_alert_only ? 0.0f : powf(0.23f + 0.30f * b, 2.2f) * scale;
         for (int i = 0; i < n; i++) led_set(px[i], batt_rgb(), level);
 
         switch (fx) {
@@ -2836,7 +2837,7 @@ static void led_task(void *arg) {
 /// A phone or USB host linked: a short rainbow storm, unless an alert holds the ring.
 static void led_storm(void) {
     lcd_alert("LINKED", 1500, true, 0x00E5FF, false);   // the dashboard's Bluetooth cyan
-    if (!s_led_task || s_led_fx != LED_IDLE) return;
+    if (!s_led_task || s_led_fx != LED_IDLE || s_led_alert_only) return;
     uint32_t now = led_ms();
     s_led_since = now; s_led_until = now + 1500;
     s_led_fx = LED_STORM;
@@ -3677,6 +3678,7 @@ static void board_init(void) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
         sdrun_init(b->id, b->name, FW_VERSION);   // the TF slot on the screen's bus, mounted in the background
         s_led_apa102 = true;
+        s_led_alert_only = true;   // the LED stays dark until an alert
         led_start(-1, 1);
         if (xTaskCreate(td_button_task, "wd_btn", 3072, NULL, 2, NULL) != pdPASS) ESP_LOGW(TAG, "button task create failed");
     }

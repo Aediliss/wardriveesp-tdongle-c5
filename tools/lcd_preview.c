@@ -43,8 +43,8 @@ static void save_pages(const char *dir, const char *name, lcd_frame_t *f) {
     char n[64];
     f->w = 320; f->h = 480; f->touch = true;
     for (int p = 1; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
-    f->w = 160; f->h = 80;   // T-Dongle C5: the same pages a button press away
-    for (int p = 1; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
+    f->w = 160; f->h = 80;   // T-Dongle C5: the details page a button press away
+    for (int p = 1; p <= 1; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
     f->page = 0; f->touch = false;
 }
 
@@ -99,6 +99,23 @@ int main(int argc, char **argv) {
     f.session = 2871;
     f.fresh = 9;
     save(dir, "3b-dashboard-saving", &f);
+    f.st.sd_log = false;   // a phone linked, capture mode with two handshakes
+    f.st.ble = true;
+    strcpy(f.st.mode, "CAP");
+    f.st.channel = 149;
+    f.cur = lcd_act_index(149);
+    f.st.captures = 2;
+    f.live = 63;
+    f.run = 1288;
+    save(dir, "3c-dashboard-capture", &f);
+    strcpy(f.st.mode, "BT");   // the same phone, a Bluetooth scan
+    f.st.channel = 0;
+    f.cur = -1;
+    f.st.captures = 0;
+    f.st.bt_devices = 41;
+    save(dir, "3d-dashboard-bt", &f);
+    f.st.ble = false;
+    f.st.sd_log = true;
     f.st.sd_log = false;
     f.st.sd_rows = 0;
 
