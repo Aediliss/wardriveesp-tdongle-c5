@@ -16,6 +16,22 @@ config WARDRIVEESP_TDONGLE_FLIP
     default n
     depends on WARDRIVEESP_BOARD_TDONGLE_C5
 
+config WARDRIVEESP_BOARD_TDISPLAY_C5
+    bool "LilyGO T-Display C5 build (1.9in screen, AXP2602 battery, buttons)"
+    default n
+    depends on IDF_TARGET_ESP32C5 && !WARDRIVEESP_BOARD_TDONGLE_C5
+    help
+        A build for the LilyGO T-Display C5 only: the board is taken as a T-Display C5 without probing, its 1.9"
+        170x320 ST7789 shows the dashboard (portrait), its AXP2602 gauge (I2C SDA 2 / SCL 3) reports the battery, and
+        its buttons (GPIO 0 and BOOT 28) work the screen. It has no LED: it reports a one-pixel ring that drives
+        nothing, so the app's alerts still reach the screen. Never enable this for any other board: it drives GPIO
+        7, 8, 9, 23, 25 and 26 and the I2C pair 2/3 unconditionally.
+
+config WARDRIVEESP_TDISPLAY_FLIP
+    bool "T-Display C5: screen upside down (rotated 180 degrees)"
+    default n
+    depends on WARDRIVEESP_BOARD_TDISPLAY_C5
+
 config WARDRIVEESP_GPS_ENABLE
     bool "GPS receiver (UART NMEA)"
     default y

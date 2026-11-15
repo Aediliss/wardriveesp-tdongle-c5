@@ -33,6 +33,7 @@ static void save(const char *dir, const char *name, lcd_frame_t *f) {
     f->w = 172; f->h = 320; save1(dir, name, f);
     f->w = 128; f->h = 128; save1(dir, name, f);
     f->w = 160; f->h = 80; save1(dir, name, f);   // T-Dongle C5
+    f->w = 170; f->h = 320; save1(dir, name, f);  // T-Display C5
     f->w = 320; f->h = 480; f->touch = true; save1(dir, name, f);   // the S3 3.5 has touch
     f->touch = false;
 }

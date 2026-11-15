@@ -1,0 +1,4 @@
+# LilyGO T-Display C5 build. Use on top of sdkconfig.defaults:
+#   idf.py -B build-tdisplay -D SDKCONFIG=build-tdisplay/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.tdisplay_c5" set-target esp32c5 build
+CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5=y
