@@ -12,14 +12,21 @@ the button all work, and the dongles link and scan with Wardrive Go. I'm still r
 - **Screen** (0.96" ST7735S, 160x80, landscape): a new `tiny_*` layout set in `lcd_draw.c`, chosen when the panel is
   under 100 px tall. It covers every branch of `lcd_draw_strip`:
   - splash, dashboard, alerts, the toy alert, OTA progress, SD sending and SD sent;
-  - two extra pages, channels and board info, reached by `page` like the S3 3.5's swipe pages.
+  - the dashboard reads top to bottom. The header names the link (`PHONE LINKED`, `USB LINKED`, `SAVING TO SD`,
+    `NO GPS FIX`, `NOT LINKED`), never the scan, so a Bluetooth link isn't mistaken for a Bluetooth scan. The middle
+    has the big count (`IN RANGE` APs, `BT DEVICES` during a Bluetooth scan, `SAVED` while saving to the card) and
+    `APS SENT` / `APS SEEN` with `N CAPTURED`. The bottom line names the mode in words (`WI-FI SCAN`, `CAPTURE`,
+    `BLUETOOTH SCAN`, `WI-FI RADAR`) with `CH <n> <band>`, above a slim per-channel activity strip;
+  - a `DETAILS` page (linked to, session APs, captured, uptime or SD runs), reached by `page` like the S3 3.5's
+    swipe pages.
   - `tools/lcd_preview.c` renders 160x80 too. See `docs/screens-160x80.png`.
-- **LED** (one APA102): the existing `led_task` effects engine, unchanged. Only `led_show` gains an APA102 output that
-  bit-bangs one frame, with the 5-bit global brightness carrying the coarse level. Reports `led=ring1`, so the app's
-  `led alert ...` patterns and colors play on it the way they do on the Biscuit Pro.
+- **LED** (one APA102): the existing `led_task` effects engine. `led_show` gains an APA102 output that bit-bangs one
+  frame, with the 5-bit global brightness carrying the coarse level, and only when the color changes. Reports
+  `led=ring1`, so the app's `led alert ...` patterns and colors play on it the way they do on the Biscuit Pro.
+  `s_led_alert_only` keeps it dark otherwise: no idle breath and no link swirl (the screen shows `LINKED`).
 - **Button** (BOOT, GPIO 28), polled and debounced. It reuses `on_touch`:
-  - tap: wake from stealth, else dismiss the alert, else the next page;
-  - double tap: `led bright` steps 10, 25, 50, 100 (saved);
+  - tap: wake from stealth, else dismiss the alert, else the other page;
+  - double tap: `led bright` (alert brightness) steps 10, 25, 50, 100 (saved);
   - hold 1 s: stealth on/off (saved).
 - **TF slot**: on the screen's bus and handed to `sdrun_init` like the Koko/Mini slots. Untested with a card. Offline
   runs need a GPS anyway (below).
@@ -62,8 +69,9 @@ Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wro
 
 ## Known issues and open questions
 
-- **Memory.** In a USB session, free heap is 31-35 KB now; the stock build showed 45 KB. One board's low-water mark hit
-  9 KB at some point while it was on Bluetooth, and it recovered. No reboots seen so far. If it gets tight, the
+- **Memory.** Free heap ranges from 17 to 64 KB across six boards, depending on what each is doing (the stock build
+  showed 45 KB in a USB session). The lowest low-water mark so far is 5 KB, on a board in a phone link. No reboots
+  seen so far. If it gets tight, the
   candidates are the LED task (4 KB stack, kept as upstream sized it) and the button task (3 KB). I haven't measured
   their high-water marks yet.
 - **No GPS.** The only C5 GPS pin, `CONFIG_WARDRIVEESP_GPS_RX_GPIO` 4, is this board's LED clock, so the board is
