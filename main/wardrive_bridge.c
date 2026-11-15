@@ -2612,8 +2612,8 @@ static const board_def_t BOARDS[] = {
     [BOARD_WS_C5_LCD147]  = { "waveshare_c5_lcd147", "Waveshare ESP32-C5-LCD-1.47", 8, 1 },
     // ESP32-S3: told apart by its I2C chips (touch, AXP2101, TCA9554; lcd_probe_ws35). 320x480 touch screen, no LED.
     [BOARD_WS_S3_TOUCH35] = { "waveshare_s3_touch_lcd35", "Waveshare ESP32-S3-Touch-LCD-3.5", -1, 0 },
-    // T-Dongle C5 builds only (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5): one APA102 on the screen's bus wires (data 2,
-    // clock 7), driven by lcd_apa102_show rather than the RMT, so no LED GPIO of its own here.
+    // T-Dongle C5 builds only (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5): one APA102 (two-wire, CI 4 / DI 5), driven by
+    // lcd_apa102_show rather than the RMT, so no single LED GPIO here.
     [BOARD_TDONGLE_C5]    = { "tdongle_c5", "LilyGO T-Dongle C5", -1, 1 },
 };
 static board_t s_board = BOARD_NONE;
@@ -2642,7 +2642,7 @@ static volatile bool     s_led_stealth = false;                 // ring fully da
 static volatile bool     s_led_paused = false;                  // pinsense has the pin
 static volatile bool     s_led_quit = false;                    // led_stop: blank the ring and end the task
 static bool              s_led_rgb_order = false;               // the pixel takes red first (Waveshare 1.47), not GRB
-static bool              s_led_apa102 = false;                  // T-Dongle C5: one APA102 on the screen's bus
+static bool              s_led_apa102 = false;                  // T-Dongle C5: one APA102 (lcd_apa102_show)
 
 static uint32_t led_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -2835,7 +2835,7 @@ static void led_start(int gpio, int pixels) {
         lcd_set_stealth(s_led_stealth);
         nvs_close(h);
     }
-    if (s_led_apa102) {   // no RMT: the frames go out on the screen's bus (lcd_apa102_show)
+    if (s_led_apa102) {   // no RMT: the APA102 is bit-banged (lcd_apa102_show)
         s_led_gpio = gpio;
         s_led_n = 1;
         if (xTaskCreate(led_task, "wd_led", 4096, NULL, 1, &s_led_task) != pdPASS) { s_led_n = 0; ESP_LOGW(TAG, "LED task create failed"); }
@@ -3134,8 +3134,8 @@ static bool board_pin_busy(int gpio) {
         static const int8_t WS5[] = { 4, 5, 6, 7, 8, 10, 23, 24, 26 };
         for (size_t i = 0; i < sizeof(WS5); i++) if (WS5[i] == gpio) return true;
     }
-    if (s_board == BOARD_TDONGLE_C5) {   // backlight, panel reset/DC/CS, bus + LED, TF CS, button
-        static const int8_t TD[] = { 0, 1, 2, 3, 6, 7, 10, 23, 28 };
+    if (s_board == BOARD_TDONGLE_C5) {   // backlight, panel reset/DC/CS, bus, LED CI/DI, TF CS, button
+        static const int8_t TD[] = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 23, 28 };
         for (size_t i = 0; i < sizeof(TD); i++) if (TD[i] == gpio) return true;
     }
     if (s_board == BOARD_WS_S3_TOUCH35) {   // screen, I2C, microSD (SD_MMC), audio, camera
@@ -3445,6 +3445,8 @@ static void board_caps_set(const board_def_t *b) {
 static void board_init(void) {
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
     s_has_lcd = lcd_probe_tdongle();   // no gauge on it, and the other boards' probes would drive its pins
+    (void)crumb_gauge_probe;   // kept for the other builds
+    (void)board_is_awok;
 #else
     heap_check("boot: before gauge probe");
     (void)crumb_gauge_probe();   // battery level and the I2C scan, whatever the board turns out to be
@@ -3491,8 +3493,8 @@ static void board_init(void) {
 #endif
     if (b->pixels && s_board != BOARD_TDONGLE_C5) led_start(b->led_gpio, b->pixels);
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
-    // The screen first: it brings up the bus and the lock the LED frames take, then the LED (which loads the saved
-    // brightness and stealth and hands stealth to the screen), then the button.
+    // The screen first, then the LED (which loads the saved brightness and stealth and hands stealth to the screen),
+    // then the button.
     if (s_board == BOARD_TDONGLE_C5 && s_has_lcd) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
         sdrun_init(b->id, b->name, FW_VERSION);   // the TF slot on the screen's bus, mounted in the background
