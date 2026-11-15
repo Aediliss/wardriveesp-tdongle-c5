@@ -39,6 +39,9 @@ __attribute__((unused)) static const pins_t PINS_WS147_C5 = { 5, 6, 7, 23, 24, 2
 // LilyGO T-Dongle C5: panel and TF slot share SCLK 6 / MOSI 2, the card's MISO on 7; panel CS 10 / DC 3 / reset 1,
 // backlight on 0. (Its APA102 LED has pins of its own, CI 4 / DI 5: lcd_apa102_show.)
 __attribute__((unused)) static const pins_t PINS_TDONGLE = { 7, 2, 6, 10, 3, 1, -1, 23 };
+// LilyGO T-Display C5 (its board_config.h): SCLK 7 / MOSI 9, panel CS 26 / DC 8 / reset 23, backlight 25. Write-only
+// panel, no card slot.
+__attribute__((unused)) static const pins_t PINS_TDISPLAY = { -1, 9, 7, 26, 8, 23, -1, -1 };
 static const pins_t *s_pins = &PINS_C5;
 #define PIN_MISO     (s_pins->miso)
 #define PIN_MOSI     (s_pins->mosi)
@@ -131,6 +134,19 @@ __attribute__((unused)) static init_t INIT_ST7735S_160[] = {
     { 0x13, 0, {0}, 10 },                 // normal display on
 };
 
+// ST7789 (T-Display C5's 1.9" IPS, 170x320 in the controller's 240x320), portrait: the short sequence LilyGO's own
+// firmware sends through esp_lcd_st7789 (reset, sleep out, BGR order, 16-bit color, inversion on). The MADCTL byte
+// (entry 2) is patched for the 180-degree build.
+#define TDISPLAY_MADCTL_I 2
+__attribute__((unused)) static init_t INIT_ST7789_TD[] = {
+    { 0x01, 0, {0}, 150 },                // software reset
+    { 0x11, 0, {0}, 120 },                // sleep out
+    { 0x36, 1, { 0x08 }, 0 },             // MADCTL: portrait, BGR
+    { 0x3A, 1, { 0x55 }, 0 },             // 16 bits per pixel
+    { 0x21, 0, {0}, 0 },                  // inversion on
+    { 0x13, 0, {0}, 10 },                 // normal display on
+};
+
 // ST7789 (Waveshare 1.47" IPS, 172x320 in the controller's 240x320): portrait, RGB order, 16-bit color, inverted
 // (an IPS panel shows true colors with inversion on).
 __attribute__((unused)) static const init_t INIT_ST7789[] = {
@@ -198,6 +214,9 @@ __attribute__((unused)) static const panel_t WS147_C5 = { "172x320 ST7789", "172
                               INIT_ST7789, sizeof(INIT_ST7789) / sizeof(INIT_ST7789[0]) };
 // Landscape: the panel's 80 columns sit 26 in from the controller's edge and its 160 rows 1 in, so with MV the x
 // offset is 1 and the y offset 26. Backlight through a P-channel switch: on when GPIO 0 is low.
+// The 170 columns sit 35 in from the controller's edge (LilyGO: esp_lcd_panel_set_gap 35). Backlight on when high.
+__attribute__((unused)) static const panel_t TDISPLAY = { "170x320 ST7789", "170x320", 170, 320, 35, 0, 25, false, 40000000,
+                              INIT_ST7789_TD, sizeof(INIT_ST7789_TD) / sizeof(INIT_ST7789_TD[0]) };
 __attribute__((unused)) static const panel_t TDONGLE = { "160x80 ST7735S", "160x80", 160, 80, 1, 26, 0, true, CLK_WRITE_HZ,
                               INIT_ST7735S_160, sizeof(INIT_ST7735S_160) / sizeof(INIT_ST7735S_160[0]) };
 
@@ -539,6 +558,37 @@ bool lcd_probe_tdongle(void) {
     snprintf(s_probe_note, sizeof(s_probe_note), "tdongle build  ·  TF CS %d %s", PIN_SD_CS, sdcs ? "pulled up" : "floating");
     ESP_LOGI(TAG, "tdongle: bus up, TF CS %d %s", PIN_SD_CS, sdcs ? "pulled up" : "floating");
     s_panel = &TDONGLE;
+    return true;
+#endif
+}
+
+// ── LilyGO T-Display C5 (CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5 builds only) ──
+bool lcd_probe_tdisplay(void) {
+#if !CONFIG_IDF_TARGET_ESP32C5 || !CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+    return false;
+#else
+    if (s_bus) return s_panel == &TDISPLAY;
+    s_pins = &PINS_TDISPLAY;
+#if CONFIG_WARDRIVEESP_TDISPLAY_FLIP
+    INIT_ST7789_TD[TDISPLAY_MADCTL_I].p[0] = 0xC8;   // MX + MY: the other way up
+#endif
+    gpio_set_direction(PIN_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_CS, 1);
+    gpio_set_direction(TDISPLAY.bl, GPIO_MODE_OUTPUT); gpio_set_level(TDISPLAY.bl, 0);   // dark until lcd_start
+    gpio_set_direction(PIN_RST, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(25));
+    gpio_set_level(PIN_RST, 0); vTaskDelay(pdMS_TO_TICKS(25));
+    gpio_set_level(PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(125));
+    spi_bus_config_t bc = { .mosi_io_num = PIN_MOSI, .miso_io_num = -1, .sclk_io_num = PIN_SCLK,
+                            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = LCD_W * SH * 2 + 16 };
+    if (spi_bus_initialize(HOST, &bc, SPI_DMA_CH_AUTO) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+    s_bus = true;
+    s_sd_cs = false;
+    gpio_set_direction(PIN_DC, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_DC, 1);
+    if (add_device(TDISPLAY.hz, false) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+    snprintf(s_probe_note, sizeof(s_probe_note), "tdisplay build");
+    ESP_LOGI(TAG, "tdisplay: bus up");
+    s_panel = &TDISPLAY;
     return true;
 #endif
 }

@@ -84,6 +84,8 @@ static const char *TAG = "WardriveESP";
 // "1.6.6-dev" would read as 1.6.0 and get offered the published firmware as an "update".
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
 #define FW_TAG         " tdongle"
+#elif CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+#define FW_TAG         " tdisplay"
 #else
 #define FW_TAG         ""
 #endif
@@ -2586,7 +2588,8 @@ static const char *reset_reason_name(esp_reset_reason_t r) {
 typedef enum { BOARD_NONE = 0, BOARD_CRUMB, BOARD_GHOSTBOARD, BOARD_POLTERGEIST,
                BOARD_BISCUIT_PRO, BOARD_BISCUIT_ULTRA, BOARD_BISCUIT_DUAL, BOARD_KOKO_V8,
                BOARD_MINI_V3, BOARD_AWOK_DUAL_C5, BOARD_WS_C6_LCD147,
-               BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35, BOARD_TDONGLE_C5 } board_t;
+               BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35, BOARD_TDONGLE_C5,
+               BOARD_TDISPLAY_C5 } board_t;
 typedef struct { const char *id, *name; int led_gpio, pixels; } board_def_t;
 static const board_def_t BOARDS[] = {
     [BOARD_NONE]          = { NULL, "generic", -1, 0 },
@@ -2615,6 +2618,9 @@ static const board_def_t BOARDS[] = {
     // T-Dongle C5 builds only (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5): one APA102 (two-wire, CI 4 / DI 5), driven by
     // lcd_apa102_show rather than the RMT, so no single LED GPIO here.
     [BOARD_TDONGLE_C5]    = { "tdongle_c5", "LilyGO T-Dongle C5", -1, 1 },
+    // T-Display C5 builds only: no LED. One virtual pixel (drives nothing) so led=ring1 brings the app's alerts to
+    // its screen.
+    [BOARD_TDISPLAY_C5]   = { "tdisplay_c5", "LilyGO T-Display C5", -1, 1 },
 };
 static board_t s_board = BOARD_NONE;
 static bool board_is_awok(void) { return s_board == BOARD_AWOK_DUAL_C5; }
@@ -2643,6 +2649,7 @@ static volatile bool     s_led_paused = false;                  // pinsense has 
 static volatile bool     s_led_quit = false;                    // led_stop: blank the ring and end the task
 static bool              s_led_rgb_order = false;               // the pixel takes red first (Waveshare 1.47), not GRB
 static bool              s_led_apa102 = false;                  // T-Dongle C5: one APA102 (lcd_apa102_show)
+static bool              s_led_virtual = false;                 // T-Display C5: no LED, alerts go to the screen only
 
 static uint32_t led_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 
@@ -2835,6 +2842,11 @@ static void led_start(int gpio, int pixels) {
         lcd_set_stealth(s_led_stealth);
         nvs_close(h);
     }
+    if (s_led_virtual) {   // nothing to drive: led= in CAPS and the `led` commands, which the screen shows
+        s_led_gpio = -1;
+        s_led_n = 1;
+        return;
+    }
     if (s_led_apa102) {   // no RMT: the APA102 is bit-banged (lcd_apa102_show)
         s_led_gpio = gpio;
         s_led_n = 1;
@@ -2896,12 +2908,18 @@ __attribute__((unused)) static void on_touch(lcd_touch_ev_t ev) {
     }
 }
 
-#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
-// ── T-Dongle C5 button: BOOT on GPIO 28, low when pressed (a strapping pin, free once the app runs) ──
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5 || CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+// ── Buttons: BOOT on GPIO 28 (a strapping pin, free once the app runs), and on the T-Display also its user button on
+// GPIO 0; either one, low when pressed. The T-Display has no LED, so its double tap does nothing. ──
 //   tap         wake from stealth, else end the alert showing, else the next screen page
 //   double tap  LED brightness 10 → 25 → 50 → 100 %, saved
 //   hold 1 s    stealth on/off, saved (screen and LED dark)
 #define TD_BTN_GPIO   28
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+#define TD_BTN2_GPIO  0
+#else
+#define TD_BTN2_GPIO  -1
+#endif
 #define TD_POLL_MS    15
 #define TD_HOLD_MS    1000
 #define TD_DOUBLE_MS  320
@@ -2911,6 +2929,7 @@ static void td_tap(void) {
     lcd_page_next();
 }
 static void td_double(void) {
+    if (s_led_virtual) return;
     static const uint8_t STEPS[] = { 10, 25, 50, 100 };
     uint8_t next = STEPS[0];
     for (size_t i = 0; i < sizeof(STEPS); i++) if (STEPS[i] > s_led_bright) { next = STEPS[i]; break; }
@@ -2923,6 +2942,9 @@ static void td_double(void) {
 static void td_button_task(void *arg) {
     (void)arg;
     gpio_config_t io = { .pin_bit_mask = 1ULL << TD_BTN_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
+#if TD_BTN2_GPIO >= 0
+    io.pin_bit_mask |= 1ULL << TD_BTN2_GPIO;
+#endif
     gpio_config(&io);
     bool was = false, held = false;
     int stable = 0, taps = 0;
@@ -2930,6 +2952,9 @@ static void td_button_task(void *arg) {
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(TD_POLL_MS));
         bool raw = gpio_get_level(TD_BTN_GPIO) == 0;
+#if TD_BTN2_GPIO >= 0
+        raw = raw || gpio_get_level(TD_BTN2_GPIO) == 0;
+#endif
         stable = raw == was ? 0 : stable + 1;
         uint32_t now = led_ms();
         if (stable >= 2) {   // two polls in a row (30 ms) the other way: a real edge
@@ -3035,9 +3060,16 @@ static bool gauge_read(uint8_t reg, uint16_t *out) {
     return true;
 }
 
+static bool s_gauge_axp;   // the T-Display C5's AXP2602 (I2C 0x62 on SDA 2 / SCL 3), not a MAX17048
+
 static void battery_read(void) {
     uint16_t soc, vcell;
     if (!s_gauge_i2c) return;
+    if (s_gauge_axp) {   // AXP2602: state of charge in 0x08 (percent), battery voltage in 0x04-05 (14 bits, mV)
+        if (gauge_read(0x08, &soc)) s_batt_pct = (soc >> 8) > 100 ? 100 : (soc >> 8);
+        if (gauge_read(0x04, &vcell)) s_batt_mv = vcell & 0x3FFF;
+        return;
+    }
     if (gauge_read(0x04, &soc)) s_batt_pct = (soc >> 8) > 100 ? 100 : (soc >> 8);   // whole percent in the high byte
     if (gauge_read(0x02, &vcell)) s_batt_mv = (int)((uint32_t)vcell * 5 / 64);       // 78.125 µV per bit
 }
@@ -3107,6 +3139,41 @@ static bool crumb_gauge_probe(void) {
     gpio_reset_pin(CRUMB_SCL);
     return false;
 }
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+// The T-Display C5's AXP2602 on SDA 2 / SCL 3: chip ID 0x1C in register 0x00; clear the sleep bit (register 0x02,
+// bit 0) so it measures. Its state of charge settles about 350 ms after waking.
+#define TDISP_SDA     2
+#define TDISP_SCL     3
+#define AXP2602_ADDR  0x62
+static bool tdisplay_gauge_probe(void) {
+    i2c_master_bus_config_t bc = { .i2c_port = -1, .sda_io_num = TDISP_SDA, .scl_io_num = TDISP_SCL,
+                                   .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7,
+                                   .flags.enable_internal_pullup = true };
+    if (i2c_new_master_bus(&bc, &s_i2c_bus) != ESP_OK) return false;
+    i2c_scan_log(TDISP_SDA, TDISP_SCL);
+    i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = AXP2602_ADDR, .scl_speed_hz = 100000 };
+    uint16_t id = 0;
+    if (i2c_master_probe(s_i2c_bus, AXP2602_ADDR, 50) == ESP_OK &&
+        i2c_master_bus_add_device(s_i2c_bus, &dc, &s_gauge) == ESP_OK &&
+        gauge_read(0x00, &id) && (id >> 8) == 0x1C) {
+        uint16_t mode = 0;
+        if (gauge_read(0x02, &mode) && ((mode >> 8) & 0x01)) {
+            uint8_t w[2] = { 0x02, (uint8_t)((mode >> 8) & ~0x01) };
+            i2c_master_transmit(s_gauge, w, 2, 50);
+            vTaskDelay(pdMS_TO_TICKS(350));
+        }
+        s_has_batt = s_gauge_i2c = s_gauge_axp = true;
+        battery_read();
+        ESP_LOGI(TAG, "battery gauge AXP2602: %d%%, %d mV", s_batt_pct, s_batt_mv);
+        return true;
+    }
+    ESP_LOGW(TAG, "AXP2602 didn't answer on %d/%d", TDISP_SDA, TDISP_SCL);
+    if (s_gauge) { i2c_master_bus_rm_device(s_gauge); s_gauge = NULL; }
+    i2c_del_master_bus(s_i2c_bus);
+    s_i2c_bus = NULL;
+    return false;
+}
+#endif
 #else
 static bool crumb_gauge_probe(void) { return false; }
 static void battery_read(void) {
@@ -3133,6 +3200,10 @@ static bool board_pin_busy(int gpio) {
     if (s_board == BOARD_WS_C5_LCD147) {   // screen + microSD bus, backlight, LED
         static const int8_t WS5[] = { 4, 5, 6, 7, 8, 10, 23, 24, 26 };
         for (size_t i = 0; i < sizeof(WS5); i++) if (WS5[i] == gpio) return true;
+    }
+    if (s_board == BOARD_TDISPLAY_C5) {   // user button, I2C, panel bus/CS/DC/reset, backlight, touch, gauge IRQ, BOOT
+        static const int8_t TDS[] = { 0, 2, 3, 7, 8, 9, 10, 23, 24, 25, 26, 27, 28 };
+        for (size_t i = 0; i < sizeof(TDS); i++) if (TDS[i] == gpio) return true;
     }
     if (s_board == BOARD_TDONGLE_C5) {   // backlight, panel reset/DC/CS, bus, LED CI/DI, TF CS, button
         static const int8_t TD[] = { 0, 1, 2, 3, 4, 5, 6, 7, 10, 23, 28 };
@@ -3274,6 +3345,9 @@ static board_t board_detect(void) {
 #endif
 #if CONFIG_IDF_TARGET_ESP32C5 && CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
     return BOARD_TDONGLE_C5;
+#endif
+#if CONFIG_IDF_TARGET_ESP32C5 && CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+    return BOARD_TDISPLAY_C5;
 #endif
 #if CONFIG_IDF_TARGET_ESP32C5
     if (s_gauge_i2c) return s_has_lcd ? BOARD_KOKO_V8 : BOARD_CRUMB;
@@ -3431,7 +3505,8 @@ static void board_caps_set(const board_def_t *b) {
         // hardware (no firmware updates). It says board=generic, which every app counts as ours, and its real id as
         // model= (read only when board= is missing). board_name= still names it.
         bool newer = b == &BOARDS[BOARD_WS_C6_LCD147] || b == &BOARDS[BOARD_WS_C5_LCD147] ||
-                     b == &BOARDS[BOARD_WS_S3_TOUCH35] || b == &BOARDS[BOARD_TDONGLE_C5];
+                     b == &BOARDS[BOARD_WS_S3_TOUCH35] || b == &BOARDS[BOARD_TDONGLE_C5] ||
+                     b == &BOARDS[BOARD_TDISPLAY_C5];
         int n = newer ? snprintf(caps, sizeof(caps), "board=generic model=%s board_name=", b->id)
                       : snprintf(caps, sizeof(caps), "board=%s board_name=", b->id);
         int start = n;
@@ -3447,12 +3522,17 @@ static void board_init(void) {
     s_has_lcd = lcd_probe_tdongle();   // no gauge on it, and the other boards' probes would drive its pins
     (void)crumb_gauge_probe;   // kept for the other builds
     (void)board_is_awok;
+#elif CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+    s_has_lcd = lcd_probe_tdisplay();   // the other boards' probes would drive its pins
+    (void)tdisplay_gauge_probe();
+    (void)crumb_gauge_probe;
+    (void)board_is_awok;
 #else
     heap_check("boot: before gauge probe");
     (void)crumb_gauge_probe();   // battery level and the I2C scan, whatever the board turns out to be
     heap_check("boot: after gauge probe");
 #endif
-#if CONFIG_IDF_TARGET_ESP32C5 && !CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+#if CONFIG_IDF_TARGET_ESP32C5 && !CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5 && !CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
     s_has_disp = !s_gauge_i2c && display_probe(POLT_SDA, POLT_SCL);
     s_has_lcd = s_gauge_i2c && lcd_probe_koko();
     s_has_mini = !s_gauge_i2c && !s_has_disp && lcd_probe_mini(stored_board_is("marauder_mini_v3"));
@@ -3491,7 +3571,16 @@ static void board_init(void) {
     // bench 2026-11-05: red and green came out swapped as GRB
     s_led_rgb_order = s_board == BOARD_WS_C6_LCD147 || s_board == BOARD_WS_C5_LCD147;
 #endif
-    if (b->pixels && s_board != BOARD_TDONGLE_C5) led_start(b->led_gpio, b->pixels);
+    if (b->pixels && s_board != BOARD_TDONGLE_C5 && s_board != BOARD_TDISPLAY_C5) led_start(b->led_gpio, b->pixels);
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+    // The screen, then the virtual LED (loads the saved stealth setting and hands it to the screen), then the buttons.
+    if (s_board == BOARD_TDISPLAY_C5 && s_has_lcd) {
+        lcd_start(b->name, FW_VERSION, lcd_fill);
+        s_led_virtual = true;
+        led_start(-1, 1);
+        if (xTaskCreate(td_button_task, "wd_btn", 3072, NULL, 2, NULL) != pdPASS) ESP_LOGW(TAG, "button task create failed");
+    }
+#endif
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
     // The screen first, then the LED (which loads the saved brightness and stealth and hands stealth to the screen),
     // then the button.
@@ -4849,7 +4938,7 @@ static void ext_build(void) {
 #endif
     bool screen = s_board == BOARD_KOKO_V8 || s_board == BOARD_MINI_V3 || s_board == BOARD_AWOK_DUAL_C5 ||
                   s_board == BOARD_POLTERGEIST || s_board == BOARD_WS_C6_LCD147 || s_board == BOARD_WS_C5_LCD147 ||
-                  s_board == BOARD_WS_S3_TOUCH35 || s_board == BOARD_TDONGLE_C5;
+                  s_board == BOARD_WS_S3_TOUCH35 || s_board == BOARD_TDONGLE_C5 || s_board == BOARD_TDISPLAY_C5;
     uint8_t *b = s_ext + 2;
     memset(b, 0, 6);
     s_ext[0] = EXT_UUID16 & 0xFF; s_ext[1] = EXT_UUID16 >> 8;

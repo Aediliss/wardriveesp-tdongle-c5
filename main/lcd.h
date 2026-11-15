@@ -56,6 +56,9 @@ bool lcd_probe_ws35(void);
 /// LilyGO T-Dongle C5 (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5 builds only, false otherwise): opens its bus and keeps its
 /// 160x80 ST7735S. No hardware gate: the build is the identity.
 bool lcd_probe_tdongle(void);
+/// LilyGO T-Display C5 (CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5 builds only, false otherwise): opens its bus and keeps
+/// its 170x320 ST7789. No hardware gate: the build is the identity.
+bool lcd_probe_tdisplay(void);
 /// The T-Dongle's APA102 RGB LED (CI 4 / DI 5), one frame, 0-255 per channel. A no-op on other boards.
 void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b);
 /// An alert banner is on the screen now.

@@ -11,7 +11,10 @@ It uses the dongle's screen, RGB LED and button. This is not an official release
   ones the Biscuit Pro's pixel shows.
 - **Button (BOOT):** tap for the next page or to dismiss an alert, double tap for LED brightness, hold for stealth.
 
-Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_C5.md). RocketGod's own README for
+Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_C5.md).
+
+**Also: a LilyGO T-Display C5 test build**, not yet run on hardware. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
+`v1.7.8-tdisplay.1` release. RocketGod's own README for
 WardriveESP is [README.md](../README.md).
 
 ## Status
