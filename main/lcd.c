@@ -19,6 +19,9 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "esp_efuse.h"
+#include "esp_rom_gpio.h"
+#include "soc/gpio_sig_map.h"
+#include "soc/spi_periph.h"
 #if CONFIG_IDF_TARGET_ESP32S3
 #include "driver/i2c_master.h"
 #include "esp_lcd_panel_io.h"
@@ -36,6 +39,9 @@ static const pins_t PINS_C5 = { 2, 7, 6, 23, 24, -1, 9, 10 };
 __attribute__((unused)) static const pins_t PINS_WS147 = { 5, 6, 7, 14, 15, 21, -1, 4 };
 // Waveshare ESP32-C5-LCD-1.47: the same board on the C5, panel CS 23 / DC 24 / reset 26 (backlight on 10).
 __attribute__((unused)) static const pins_t PINS_WS147_C5 = { 5, 6, 7, 23, 24, 26, -1, 4 };
+// LilyGO T-Dongle C5: panel and TF slot share SCLK 6 / MOSI 2, the card's MISO on 7; panel CS 10 / DC 3 / reset 1,
+// backlight on 0. Its APA102 LED hangs off the same wires: data on MOSI 2, clock on MISO 7 (lcd_apa102_show).
+__attribute__((unused)) static const pins_t PINS_TDONGLE = { 7, 2, 6, 10, 3, 1, -1, 23 };
 static const pins_t *s_pins = &PINS_C5;
 #define PIN_MISO     (s_pins->miso)
 #define PIN_MOSI     (s_pins->mosi)
@@ -97,6 +103,31 @@ __attribute__((unused)) static const init_t INIT_ST7735[] = {
     { 0xC5, 1, { 0x0E }, 0 },             // VCOM
     { 0x20, 0, {0}, 0 },                  // inversion off
     { 0x36, 1, { 0xC8 }, 0 },             // MADCTL: MX + MY + BGR
+    { 0x3A, 1, { 0x05 }, 0 },             // 16 bits per pixel
+    { 0xE0, 16, { 0x02, 0x1C, 0x07, 0x12, 0x37, 0x32, 0x29, 0x2D, 0x29, 0x25, 0x2B, 0x39, 0x00, 0x01, 0x03, 0x10 }, 0 },
+    { 0xE1, 16, { 0x03, 0x1D, 0x07, 0x06, 0x2E, 0x2C, 0x29, 0x2D, 0x2E, 0x2E, 0x37, 0x3F, 0x00, 0x00, 0x02, 0x10 }, 0 },
+    { 0x13, 0, {0}, 10 },                 // normal display on
+};
+
+// ST7735S (T-Dongle C5's 0.96" IPS, 160x80 in the controller's 162x132), landscape: the ST7735 power-up above with
+// inversion on (an IPS panel shows true colors with it) and the rows/columns exchanged (MADCTL MV). RGB order. The
+// MADCTL byte (entry 13) is patched for the 180-degree build.
+#define TDONGLE_MADCTL_I 13
+__attribute__((unused)) static init_t INIT_ST7735S_160[] = {
+    { 0x01, 0, {0}, 150 },                // software reset
+    { 0x11, 0, {0}, 255 },                // sleep out
+    { 0xB1, 3, { 0x01, 0x2C, 0x2D }, 0 }, // frame rate: normal
+    { 0xB2, 3, { 0x01, 0x2C, 0x2D }, 0 }, // idle
+    { 0xB3, 6, { 0x01, 0x2C, 0x2D, 0x01, 0x2C, 0x2D }, 0 },   // partial
+    { 0xB4, 1, { 0x07 }, 0 },             // no line inversion
+    { 0xC0, 3, { 0xA2, 0x02, 0x84 }, 0 }, // power control 1-5
+    { 0xC1, 1, { 0xC5 }, 0 },
+    { 0xC2, 2, { 0x0A, 0x00 }, 0 },
+    { 0xC3, 2, { 0x8A, 0x2A }, 0 },
+    { 0xC4, 2, { 0x8A, 0xEE }, 0 },
+    { 0xC5, 1, { 0x0E }, 0 },             // VCOM
+    { 0x21, 0, {0}, 0 },                  // inversion on
+    { 0x36, 1, { 0xA0 }, 0 },             // MADCTL: MY + MV, RGB (landscape)
     { 0x3A, 1, { 0x05 }, 0 },             // 16 bits per pixel
     { 0xE0, 16, { 0x02, 0x1C, 0x07, 0x12, 0x37, 0x32, 0x29, 0x2D, 0x29, 0x25, 0x2B, 0x39, 0x00, 0x01, 0x03, 0x10 }, 0 },
     { 0xE1, 16, { 0x03, 0x1D, 0x07, 0x06, 0x2E, 0x2C, 0x29, 0x2D, 0x2E, 0x2E, 0x37, 0x3F, 0x00, 0x00, 0x02, 0x10 }, 0 },
@@ -168,6 +199,10 @@ __attribute__((unused)) static const panel_t WS35 = { "320x480 ST7796", "320x480
                               INIT_ST7796, sizeof(INIT_ST7796) / sizeof(INIT_ST7796[0]) };
 __attribute__((unused)) static const panel_t WS147_C5 = { "172x320 ST7789", "172x320", 172, 320, 34, 0, 10, false, 40000000,
                               INIT_ST7789, sizeof(INIT_ST7789) / sizeof(INIT_ST7789[0]) };
+// Landscape: the panel's 80 columns sit 26 in from the controller's edge and its 160 rows 1 in, so with MV the x
+// offset is 1 and the y offset 26. Backlight through a P-channel switch: on when GPIO 0 is low.
+__attribute__((unused)) static const panel_t TDONGLE = { "160x80 ST7735S", "160x80", 160, 80, 1, 26, 0, true, CLK_WRITE_HZ,
+                              INIT_ST7735S_160, sizeof(INIT_ST7735S_160) / sizeof(INIT_ST7735S_160[0]) };
 
 static const panel_t *s_panel;
 /// Either Waveshare 1.47 (C6 or C5): its card slot stays unused.
@@ -467,6 +502,97 @@ bool lcd_probe_waveshare(bool stored) {
     if ((!ok && !stored) || add_device(panel->hz, false) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
     s_panel = panel;
     return true;
+#endif
+}
+
+// ── LilyGO T-Dongle C5 (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5 builds only) ──
+// No probe: the build itself says which board this is. The TF slot's chip select is read for its pull-up first (never
+// driven) so a slot with nothing behind it stays out of sdrun's way, then the panel gets a hardware reset.
+bool lcd_probe_tdongle(void) {
+#if !CONFIG_IDF_TARGET_ESP32C5 || !CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+    return false;
+#else
+    if (s_bus) return s_panel == &TDONGLE;
+    s_pins = &PINS_TDONGLE;
+#if CONFIG_WARDRIVEESP_TDONGLE_FLIP
+    INIT_ST7735S_160[TDONGLE_MADCTL_I].p[0] = 0x60;   // MX + MV: landscape the other way up
+#endif
+    bool sdcs = pulled_up(PIN_SD_CS);
+    // Every select at rest before the bus comes up; the backlight stays dark until lcd_start lights it.
+    gpio_set_direction(PIN_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_CS, 1);
+    gpio_set_direction(PIN_SD_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_SD_CS, 1);
+    gpio_set_direction(TDONGLE.bl, GPIO_MODE_OUTPUT); gpio_set_level(TDONGLE.bl, 1);
+    if (sdcs) {   // a card left in SPI mode by a warm reset lets go of MISO after clocks with every select high
+        gpio_set_direction(PIN_MOSI, GPIO_MODE_OUTPUT); gpio_set_level(PIN_MOSI, 1);
+        gpio_set_direction(PIN_SCLK, GPIO_MODE_OUTPUT);
+        for (int i = 0; i < 80; i++) {
+            gpio_set_level(PIN_SCLK, 1); esp_rom_delay_us(4);
+            gpio_set_level(PIN_SCLK, 0); esp_rom_delay_us(4);
+        }
+    }
+    gpio_set_direction(PIN_RST, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_RST, 1); esp_rom_delay_us(1000);
+    gpio_set_level(PIN_RST, 0); esp_rom_delay_us(10000);
+    gpio_set_level(PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(120));
+    spi_bus_config_t bc = { .mosi_io_num = PIN_MOSI, .miso_io_num = PIN_MISO, .sclk_io_num = PIN_SCLK,
+                            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = LCD_W * SH * 2 + 16 };
+    if (spi_bus_initialize(HOST, &bc, SPI_DMA_CH_AUTO) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+    s_bus = true;
+    s_sd_cs = sdcs;
+    gpio_set_direction(PIN_DC, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_DC, 1);
+    if (add_device(TDONGLE.hz, false) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+    snprintf(s_probe_note, sizeof(s_probe_note), "tdongle build  ·  TF CS %d %s", PIN_SD_CS, sdcs ? "pulled up" : "floating");
+    ESP_LOGI(TAG, "tdongle: bus up, TF CS %d %s", PIN_SD_CS, sdcs ? "pulled up" : "floating");
+    s_panel = &TDONGLE;
+    return true;
+#endif
+}
+
+// The T-Dongle's APA102: data on the bus's MOSI (2), clock on its MISO (7). With the bus held (no panel or card
+// transfer can be on the wire), both pins are handed to plain GPIO output for one frame, then back to the SPI
+// peripheral through the GPIO matrix, which works whichever way the driver first routed them.
+void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b) {
+#if CONFIG_IDF_TARGET_ESP32C5 && CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+    if (!s_bus || s_panel != &TDONGLE) return;
+    const int di = PIN_MOSI, ci = PIN_MISO;
+    // The 5-bit global brightness takes the coarse part, so a dim color keeps all 8 bits per channel for its shade.
+    int m = r > g ? (r > b ? r : b) : (g > b ? g : b);
+    int gb = m ? (m * 31 + 254) / 255 : 0;
+    if (gb > 31) gb = 31;
+    uint8_t f[4] = { (uint8_t)(0xE0 | gb), 0, 0, 0 };
+    if (gb) {
+        int k;
+        k = b * 31 / gb; f[1] = (uint8_t)(k > 255 ? 255 : k);
+        k = g * 31 / gb; f[2] = (uint8_t)(k > 255 ? 255 : k);
+        k = r * 31 / gb; f[3] = (uint8_t)(k > 255 ? 255 : k);
+    }
+    lcd_bus_lock();
+    gpio_set_level(ci, 0);
+    gpio_set_direction(ci, GPIO_MODE_INPUT_OUTPUT);
+    esp_rom_gpio_pad_select_gpio(ci);
+    esp_rom_gpio_connect_out_signal(ci, SIG_GPIO_OUT_IDX, false, false);
+    esp_rom_gpio_pad_select_gpio(di);
+    esp_rom_gpio_connect_out_signal(di, SIG_GPIO_OUT_IDX, false, false);
+    gpio_set_direction(di, GPIO_MODE_OUTPUT);
+    const uint8_t start[4] = { 0, 0, 0, 0 }, end[4] = { 0xFF, 0xFF, 0xFF, 0xFF };
+    const uint8_t *parts[3] = { start, f, end };
+    for (int p = 0; p < 3; p++)
+        for (int i = 0; i < 4; i++)
+            for (int bit = 7; bit >= 0; bit--) {
+                gpio_set_level(di, (parts[p][i] >> bit) & 1);
+                esp_rom_delay_us(1);
+                gpio_set_level(ci, 1);
+                esp_rom_delay_us(1);
+                gpio_set_level(ci, 0);
+            }
+    // Back to the bus: MOSI out of the SPI peripheral, MISO an input feeding it again.
+    esp_rom_gpio_connect_out_signal(di, spi_periph_signal[HOST].spid_out, false, false);
+    gpio_set_direction(ci, GPIO_MODE_INPUT);
+    esp_rom_gpio_connect_in_signal(ci, spi_periph_signal[HOST].spiq_in, false);
+    lcd_bus_unlock();
+#else
+    (void)r; (void)g; (void)b;
 #endif
 }
 
@@ -854,3 +980,12 @@ void lcd_alert(const char *label, uint32_t ms, bool soft, uint32_t rgb, bool pol
 }
 
 void lcd_set_stealth(bool on) { s_stealth = on; }
+
+bool lcd_alert_showing(void) { return s_task && (int32_t)(s_alert_until - now_ms()) > 0; }
+
+// Button boards (T-Dongle C5): the dashboard, the channel page and the board page in turn.
+void lcd_page_next(void) {
+    if (!s_task) return;
+    s_page = (uint8_t)((s_page + 1) % 3);
+    xTaskNotifyGive(s_task);
+}

@@ -1084,6 +1084,241 @@ static void mini_sd_sent(const lcd_frame_t *f) {
     sent_summary(f, 121);
 }
 
+// ── 160x80 (LilyGO T-Dongle C5): a landscape strip. The count on the left, what it adds up to on the right, the
+// band's activity along the bottom; two more pages a button press away ──
+static uint16_t mode_color(const lcd_status_t *st) {
+    return !strcmp(st->mode, "BT") ? C_BLUE : !strcmp(st->mode, "CAP") ? C_MAG : !strcmp(st->mode, "CSI") ? C_AMBER : C_CYAN;
+}
+
+// The header row: what the board is doing in the link's color, the link dot at the right (pulsing while nobody holds
+// the board), a page number on the other pages.
+static void tiny_header(const lcd_frame_t *f, const char *title) {
+    const lcd_status_t *st = &f->st;
+    vgrad(0, 0, W, 15, C_HEAD0, C_HEAD1);
+    hgrad(0, 15, W, 1, C_CYAN, C_MAG);
+    uint16_t lc = link_color(st);
+    bool linked = st->usb || st->ble;
+    if (title) text_ex(&font_small, 4, 12, title, 1, C_CYAN, C_MAG, HORIZ, 16);
+    else {
+        const char *state = st->usb ? "USB" : st->ble ? "BLUETOOTH" : collecting(st) ? "SAVING TO SD" :
+                            st->sd_wait_gps ? "NO GPS FIX" : st->no_slot ? "SCANNING" : "NOT SAVING";
+        text_ex(&font_small, 4, 12, state, 1, lc, lc, SOLID, 16);
+    }
+    if (f->page) {
+        char b[6];
+        snprintf(b, sizeof(b), "%u/3", f->page + 1);
+        text_r(&font_small, W - 15, 12, b, C_DIM);
+    }
+    int pulse = linked ? 16 : (int)((f->now / 90) % 16);
+    if (!linked && pulse > 8) pulse = 16 - pulse;
+    circle(W - 7, 7, 5, 0, lc, linked ? 4 : pulse / 2);
+    circle(W - 7, 7, 2, 0, lc, linked ? 16 : 8 + pulse);
+}
+
+// Channel activity bars between rows top and sb (the baseline): 14 for 2.4 GHz at the left, then 28 for 5 GHz.
+static void tiny_bars(const lcd_frame_t *f, int x0, int x1, int top, int sb, int bw24, int bw5) {
+    const int n5 = LCD_ACT_N - 14, gap = 4;
+    int w24 = 14 * (bw24 + 1), w5 = x1 - x0 - w24 - gap;
+    fill(x0, sb + 1, x1 - x0, 1, C_EDGE);
+    for (int i = 0; i < LCD_ACT_N; i++) {
+        int x = i < 14 ? x0 + i * (bw24 + 1) : x0 + w24 + gap + (i - 14) * w5 / n5;
+        int bw = i < 14 ? bw24 : bw5;
+        int hmax = sb - top, h = f->act[i] * hmax / 250;
+        if (i == f->cur) { if (h < 3) h = 3; vgrad(x, sb - h + 1, bw, h, C_YEL, C_AMBER); }
+        else if (f->act[i] < 6) fill(x, sb, bw, 1, C_FAINT);
+        else for (int y = 0; y < h; y++) fill(x, sb - y, bw, 1, mix(C_TEAL, C_MAG, y, hmax));
+    }
+}
+
+static void tiny_dashboard(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    char b[24], o[12];
+    background();
+    tiny_header(f, NULL);
+    bool linked = st->usb || st->ble, col = collecting(st);
+
+    // Left: the big number (APs in range, or what this run saved while saving to the card) with its name above.
+    const char *bu = count_short(b, sizeof(b), col ? f->run : f->live);
+    text(&font_small, 4, 28, col ? "SAVED" : "IN RANGE", col ? C_MAG : C_DIM);
+    const lcd_font_t *nf = count_w(&font_num, b, bu) <= 98 ? &font_num : &font_head;
+    ap_count(nf, 3, nf == &font_num ? 59 : 54, b, bu);
+
+    // Right: the run's other count, captures or Bluetooth devices, and the mode with its channel.
+    const int xr = W - 4;
+    const char *ou = count_short(o, sizeof(o), col ? f->live : f->run);
+    snprintf(b, sizeof(b), "%s%s", o, ou);
+    text_r(&font_small, xr, 28, linked ? "SENT" : col ? "NEAR" : "SEEN", C_DIM);
+    text_r(&font_title, xr, 44, b, C_WHITE);
+    b[0] = 0;
+    uint16_t rc = C_MAG;
+    if (st->captures) snprintf(b, sizeof(b), "%lu CAP", (unsigned long)st->captures);
+    else if (!strcmp(st->mode, "BT")) { snprintf(b, sizeof(b), "%lu DEV", (unsigned long)st->bt_devices); rc = C_BLUE; }
+    else if (st->sd_waiting) { snprintf(b, sizeof(b), "%lu ON SD", (unsigned long)st->sd_waiting); rc = C_AMBER; }
+    if (b[0]) text_r(&font_small, xr, 57, b, rc);
+
+    // Bottom: mode and channel, then the band.
+    uint16_t mc = mode_color(st);
+    const char *mode = st->mode[0] ? st->mode : "--";
+    if (st->channel && strcmp(st->mode, "BT")) snprintf(b, sizeof(b), "%s %u", mode, st->channel);
+    else snprintf(b, sizeof(b), "%s", mode);
+    fill_a(0, 61, W, 19, C_BLACK, 6);
+    text(&font_small, 4, 73, b, mc);
+    tiny_bars(f, 48, W - 2, 63, 77, 1, 2);
+}
+
+// Page 2: every channel, tall, with the band names and the channel being scanned.
+static void tiny_channels(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    char b[24];
+    background();
+    tiny_header(f, "CHANNELS");
+    tiny_bars(f, 3, W - 3, 21, 68, 3, 3);
+    text(&font_small, 3, 79, "2.4", C_DIM);
+    text(&font_small, 3 + 14 * 4 + 4, 79, "5 GHZ", C_DIM);
+    if (st->channel && strcmp(st->mode, "BT")) {
+        snprintf(b, sizeof(b), "CH %u", st->channel);
+        text_r(&font_small, W - 3, 79, b, C_YEL);
+    }
+}
+
+// Page 3: which board, which firmware, who holds it, what this session added up to.
+static void tiny_info(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    char b[40], v[24];
+    background();
+    tiny_header(f, "BOARD");
+    text(&font_small, 4, 29, "T-DONGLE C5", C_WHITE);
+    text_r(&font_small, W - 4, 29, f->version, C_CYAN);
+    snprintf(b, sizeof(b), "%s", st->holder[0] ? st->holder : st->usb ? "USB host" : st->ble ? "phone" : "nobody");
+    text(&font_small, 4, 44, "LINK", C_DIM);
+    int room = W - 4 - (4 + text_w(&font_small, "LINK", 0) + 6);
+    for (size_t n = strlen(b); n > 1 && text_w(&font_small, b, 0) > room; n--) { b[n - 2] = '.'; b[n - 1] = 0; }
+    text_r(&font_small, W - 4, 44, b, link_color(st));
+    const char *u = count_short(v, sizeof(v), f->session);
+    snprintf(b, sizeof(b), "%s%s", v, u);
+    text(&font_small, 4, 59, "SESSION APS", C_DIM);
+    text_r(&font_small, W - 4, 59, b, C_WHITE);
+    uint32_t up = (f->now - f->t0) / 1000;
+    if (up >= 3600) snprintf(b, sizeof(b), "%luh %02lum", (unsigned long)(up / 3600), (unsigned long)(up / 60 % 60));
+    else snprintf(b, sizeof(b), "%lum %02lus", (unsigned long)(up / 60), (unsigned long)(up % 60));
+    text(&font_small, 4, 74, st->sd_waiting ? "SD RUNS" : "UP", C_DIM);
+    if (st->sd_waiting) snprintf(b, sizeof(b), "%lu waiting", (unsigned long)st->sd_waiting);
+    text_r(&font_small, W - 4, 74, b, st->sd_waiting ? C_AMBER : C_WHITE);
+}
+
+static void tiny_splash(const lcd_frame_t *f) {
+    background();
+    const int cx = 28, cy = 40;
+    for (int r = 9; r <= 27; r += 9) circle(cx, cy, r, 1, C_TEAL, 12);
+    fill_a(cx - 28, cy, 56, 1, C_TEAL, 8);
+    fill_a(cx, cy - 28, 1, 56, C_TEAL, 8);
+    sweep(cx, cy, 27, f->now - f->t0);
+    circle(cx, cy, 2, 0, C_WHITE, 16);
+    int hw = text_w(&font_title, "WARDRIVE", 1), x = W - 4 - hw;
+    glow(&font_title, x, 38, "WARDRIVE", C_TEAL, 2);
+    text_ex(&font_title, x, 38, "WARDRIVE", 1, C_CYAN, C_MAG, HORIZ, 16);
+    int pw = text_w(&font_small, "ESP", 1) + 8;
+    rrect(x, 44, pw, 15, 4, C_CYAN, 16);
+    text_ex(&font_small, x + 4, 56, "ESP", 1, C_BLACK, C_BLACK, SOLID, 16);
+    text(&font_small, x + pw + 5, 56, f->version, C_DIM);
+    text(&font_small, x, 74, "T-DONGLE C5", C_FAINT);
+}
+
+// The alert: the whole strip in the app's color, a warning triangle at the left, the label beside it. A short "LED 50%"
+// notice (the button's brightness step) draws as a quiet toast with a level bar instead.
+static void tiny_alert(const lcd_frame_t *f) {
+    if (!strncmp(f->alert, "LED ", 4)) {
+        background();
+        rrect(6, 14, W - 12, 52, 10, C_PANEL, 16);
+        rrect_line(6, 14, W - 12, 52, 10, 1, C_CYAN, 12);
+        text(&font_title, 16, 36, "LED", C_CYAN);
+        text_r(&font_title, W - 16, 36, f->alert + 4, C_WHITE);
+        int pct = 0;
+        sscanf(f->alert + 4, "%d", &pct);
+        rrect(16, 46, W - 32, 10, 5, C_EDGE, 16);
+        int lw = (W - 32) * pct / 100;
+        if (lw > 10) { rrect(16, 46, lw, 10, 5, C_CYAN, 16); rrect(16, 46, lw, 4, 3, C_WHITE, 6); }
+        return;
+    }
+    uint16_t c, dark;
+    alert_colors(f, &c, &dark);
+    bool lit = f->alert_on || f->alert_police;
+    uint16_t fg = lit ? C_WHITE : c;
+    if (lit) vgrad(0, s_y0, W, SH, mix(c, dark, s_y0, H), mix(c, dark, s_y0 + SH - 1, H));
+    else { background(); vgrad(0, s_y0, W, SH, mix(dark, C_BLACK, s_y0, H), mix(dark, C_BLACK, s_y0 + SH - 1, H)); }
+    rrect_line(2, 2, W - 4, H - 4, 8, 2, fg, 16);
+    warn_triangle(26, 15, 44, 21, fg, lit ? c : C_BLACK);
+    const int x0 = 52, room = W - x0 - 6;
+    const lcd_font_t *lf = text_w(&font_head, f->alert, 0) <= room ? &font_head :
+                           text_w(&font_title, f->alert, 0) <= room ? &font_title : &font_small;
+    int base = lf == &font_head ? 46 : lf == &font_title ? 44 : 42;
+    text(lf, x0 + (room - text_w(lf, f->alert, 0)) / 2, base, f->alert, fg);
+    const char *sub = is_toy(f->alert) ? "NEARBY" : "ALERT";
+    text_ex(&font_small, x0 + (room - text_w(&font_small, sub, 1)) / 2, 64, sub, 1, fg, fg, SOLID, 10);
+}
+
+static void tiny_update(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    char b[32];
+    background();
+    const int cx = 30, cy = 40;
+    update_ring(f, cx, cy, 22, 4, 3, false);
+    update_pct(f, &font_small, &font_small, &font_small, cx, cy + 5, 32);
+    const int x = 64;
+    const char *t = st->ota_installing ? "INSTALLING" : "UPDATING";
+    const lcd_font_t *tf = text_w(&font_title, t, 1) <= W - x - 3 ? &font_title : &font_small;
+    text_ex(tf, x, 24, t, 1, C_CYAN, C_MAG, HORIZ, 16);
+    snprintf(b, sizeof(b), "%lu/%lu KB", (unsigned long)st->ota_kb, (unsigned long)st->ota_total_kb);
+    if (text_w(&font_small, b, 0) > W - x - 3) snprintf(b, sizeof(b), "%lu KB", (unsigned long)st->ota_kb);
+    text(&font_small, x, 42, b, C_DIM);
+    update_stream(f, 50, x, W - 4, 3);
+    int breathe = (int)((f->now / 70) % 16);
+    if (breathe > 8) breathe = 16 - breathe;
+    uint16_t c = st->ota_installing ? C_GREEN : C_AMBER;
+    const char *s = st->ota_installing ? "RESTARTING" : "KEEP POWER ON";
+    if (text_w(&font_small, s, 1) > W - x - 3) s = st->ota_installing ? "RESTART" : "POWER ON";
+    text_ex(&font_small, x, 70, s, 1, c, c, SOLID, 9 + breathe * 7 / 8);
+}
+
+static void tiny_sd_send(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    char b[32];
+    int pct = sd_pct(st);
+    background();
+    tiny_header(f, "SENDING RUNS");
+    sd_card_icon(f, 5, 22, 15, 19, false);
+    phone_icon(W - 19, 20, 13, 23, pct, false);
+    packet_stream(f, 24, W - 23, 32, 3, !sd_all_read(st));
+    snprintf(b, sizeof(b), "RUN %u OF %u", st->sd_run ? st->sd_run : 1, st->sd_runs ? st->sd_runs : 1);
+    text(&font_small, 4, 56, b, C_WHITE);
+    text_r(&font_small, W - 4, 56, st->sd_file, C_DIM);
+    sd_bar(f, 4, 62, W - 8, 14, pct, &font_small);
+}
+
+static void tiny_sd_sent(const lcd_frame_t *f) {
+    char runs[16], kb[16];
+    background();
+    sent_check(f, 36, 40, 26, 4);
+    glow(&font_head, 72, 44, "SENT", C_TEAL, 2);
+    text_ex(&font_head, 72, 44, "SENT", 3, C_GREEN, C_GREEN, SOLID, 16);
+    snprintf(runs, sizeof(runs), "%u RUN%s", f->st.sd_runs, f->st.sd_runs == 1 ? "" : "S");
+    text(&font_small, 72, 62, runs, C_WHITE);
+    kb_str(kb, sizeof(kb), f->st.sd_sent_bytes);
+    snprintf(runs, sizeof(runs), "%s KB", kb);
+    text(&font_small, 72, 75, runs, C_DIM);
+}
+
+static void tiny_scene(const lcd_frame_t *f) {
+    if (f->st.ota) tiny_update(f);
+    else if (f->alerting) tiny_alert(f);
+    else if (f->st.sd_sent) tiny_sd_sent(f);
+    else if (f->st.sd_send) tiny_sd_send(f);
+    else if (f->now - f->t0 < 2200) tiny_splash(f);
+    else if (f->page == 1) tiny_channels(f);
+    else if (f->page == 2) tiny_info(f);
+    else tiny_dashboard(f);
+}
+
 // ── 172x320 (Waveshare ESP32-C6-LCD-1.47): the big screens' scenes, restacked for a narrow portrait panel ──
 static void slim_header(const lcd_frame_t *f) {
     vgrad(0, 0, W, 30, C_HEAD0, C_HEAD1);
@@ -1528,6 +1763,7 @@ void lcd_draw_strip(uint16_t *strip, int y0, const lcd_frame_t *f) {
     s_y0 = y0;
     s_w = f->w;
     s_h = f->h;
+    if (s_h < 100) { tiny_scene(f); return; }   // 160x80 (T-Dongle C5)
     bool mini = s_h < 200, slim = !mini && s_w < 200, xl = s_w >= 300;
     if (f->st.ota) mini ? mini_update(f) : slim ? slim_update(f) : update_scene(f);
     else if (f->alerting && is_toy(f->alert)) toy_alert(f);
