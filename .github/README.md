@@ -5,11 +5,13 @@ It uses the dongle's screen, RGB LED and button. This is not an official release
 
 ![Every screen the T-Dongle build draws](../docs/screens-160x80.png)
 
-- **Screen:** the WardriveESP dashboard in landscape on the 0.96" 160x80 panel. Two more pages show the channels and
-  the board info. Alerts, firmware updates and SD transfers each get their own screen.
-- **LED:** WardriveESP's own LED effects (idle breath, link rainbow, the app's alert patterns and colors), the same
-  ones the Biscuit Pro's pixel shows.
-- **Button (BOOT):** tap for the next page or to dismiss an alert, double tap for LED brightness, hold for stealth.
+- **Screen:** the WardriveESP dashboard in landscape on the 0.96" 160x80 panel. The header says where the data goes
+  (PHONE LINKED, USB LINKED, SAVING TO SD, NOT LINKED). The bottom line says what the radio is doing (WI-FI SCAN,
+  CAPTURE, BLUETOOTH SCAN, WI-FI RADAR) and on which channel. A second page has the details. Alerts, firmware updates
+  and SD transfers each get their own screen.
+- **LED:** dark until an alert. Then it plays the app's alert pattern in the app's color, the same effects the Biscuit
+  Pro's pixel shows.
+- **Button (BOOT):** tap to switch pages or dismiss an alert, double tap for alert brightness, hold for stealth.
 
 Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_C5.md).
 
