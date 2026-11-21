@@ -2953,7 +2953,8 @@ __attribute__((unused)) static void on_touch(lcd_touch_ev_t ev) {
 #define TD_DOUBLE_MS  320
 static void td_tap(void) {
     if (s_led_stealth) { on_touch(LCD_TOUCH_STEALTH); return; }
-    if (lcd_alert_showing() || s_led_fx != LED_IDLE) { on_touch(LCD_TOUCH_DISMISS); return; }
+    // s_led_fx only runs out in the LED task: the T-Display's virtual LED has none, so it goes by the screen alone.
+    if (lcd_alert_showing() || (s_led_task && s_led_fx != LED_IDLE)) { on_touch(LCD_TOUCH_DISMISS); return; }
     lcd_page_next();
 }
 static void td_double(void) {

@@ -212,11 +212,11 @@ __attribute__((unused)) static const panel_t WS35 = { "320x480 ST7796", "320x480
                               INIT_ST7796, sizeof(INIT_ST7796) / sizeof(INIT_ST7796[0]) };
 __attribute__((unused)) static const panel_t WS147_C5 = { "172x320 ST7789", "172x320", 172, 320, 34, 0, 10, false, 40000000,
                               INIT_ST7789, sizeof(INIT_ST7789) / sizeof(INIT_ST7789[0]) };
-// Landscape: the panel's 80 columns sit 26 in from the controller's edge and its 160 rows 1 in, so with MV the x
-// offset is 1 and the y offset 26. Backlight through a P-channel switch: on when GPIO 0 is low.
 // The 170 columns sit 35 in from the controller's edge (LilyGO: esp_lcd_panel_set_gap 35). Backlight on when high.
 __attribute__((unused)) static const panel_t TDISPLAY = { "170x320 ST7789", "170x320", 170, 320, 35, 0, 25, false, 40000000,
                               INIT_ST7789_TD, sizeof(INIT_ST7789_TD) / sizeof(INIT_ST7789_TD[0]) };
+// Landscape: the panel's 80 columns sit 26 in from the controller's edge and its 160 rows 1 in, so with MV the x
+// offset is 1 and the y offset 26. Backlight through a P-channel switch: on when GPIO 0 is low.
 __attribute__((unused)) static const panel_t TDONGLE = { "160x80 ST7735S", "160x80", 160, 80, 1, 26, 0, true, CLK_WRITE_HZ,
                               INIT_ST7735S_160, sizeof(INIT_ST7735S_160) / sizeof(INIT_ST7735S_160[0]) };
 
@@ -1028,7 +1028,7 @@ void lcd_set_stealth(bool on) { s_stealth = on; }
 
 bool lcd_alert_showing(void) { return s_task && (int32_t)(s_alert_until - now_ms()) > 0; }
 
-// Button boards (T-Dongle C5): the dashboard and the details page in turn.
+// Button boards (T-Dongle C5): the dashboard and the details page in turn. (The T-Display's layout has one page.)
 void lcd_page_next(void) {
     if (!s_task) return;
     s_page = (uint8_t)((s_page + 1) % 2);

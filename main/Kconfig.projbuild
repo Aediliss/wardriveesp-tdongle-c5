@@ -7,8 +7,8 @@ config WARDRIVEESP_BOARD_TDONGLE_C5
     help
         A build for the LilyGO T-Dongle C5 only: the board is taken as a T-Dongle C5 without probing (the other C5
         boards' probes would drive its backlight, panel reset and LED pins), its 0.96" 160x80 ST7735S screen shows the
-        dashboard, its APA102 RGB LED (CI 4 / DI 5) plays the LED ring effects, and its BOOT button (GPIO 28)
-        works the screen.
+        dashboard, its APA102 RGB LED (CI 4 / DI 5) lights only while an app alert plays (the LED ring effects, no
+        idle breath or link swirl), and its BOOT button (GPIO 28) works the screen.
         Never enable this for any other board: it drives GPIO 0, 1, 2, 3, 4, 5, 6, 7, 10 and 23 unconditionally.
 
 config WARDRIVEESP_TDONGLE_FLIP

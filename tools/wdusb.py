@@ -17,6 +17,7 @@ def open_port(port):
     # pyserial would drop DTR first (a reset), so open with both asserted, then drop RTS before DTR.
     s = serial.Serial()
     s.port, s.baudrate, s.timeout = port, 115200, 0.2
+    s.write_timeout = 5   # a board that stops reading fails the write instead of hanging the tool
     s.dtr = True
     s.rts = True
     s.open()
@@ -122,6 +123,13 @@ def ota(s, rd, path):
 
 
 def main():
+    try:
+        run()
+    except serial.SerialTimeoutException:
+        sys.exit("the board stopped reading for 5 s: aborted (its running firmware is untouched)")
+
+
+def run():
     if len(sys.argv) < 3:
         sys.exit(__doc__)
     port, what = sys.argv[1], sys.argv[2]
