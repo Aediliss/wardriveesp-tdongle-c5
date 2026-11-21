@@ -1,6 +1,6 @@
 # WardriveESP for the LilyGO T-Dongle C5
 
-T-Dongle C5 support for [RocketGod's WardriveESP](https://rocketgod.dev/WardriveESP/), built on the 1.7.8 source (MIT).
+T-Dongle C5 support for [RocketGod's WardriveESP](https://rocketgod.dev/WardriveESP/), built on the 1.7.11 source (MIT).
 It uses the dongle's screen, RGB LED and button. This is not an official release, and it's **still in testing**.
 
 ![Every screen the T-Dongle build draws](../docs/screens-160x80.png)
@@ -16,14 +16,16 @@ It uses the dongle's screen, RGB LED and button. This is not an official release
 Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_C5.md).
 
 **Also: a LilyGO T-Display C5 test build**, not yet run on hardware. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
-`v1.7.8-tdisplay.1` release. RocketGod's own README for
-WardriveESP is [README.md](../README.md).
+`tdisplay` releases.
+
+RocketGod's own README for WardriveESP is [README.md](../README.md).
 
 ## Status
 
 It runs on six T-Dongle C5s and links and scans with Wardrive Go. Still being checked:
 
-- **Memory over long drives.** Free heap is lower than stock, and one board dipped to 9 KB.
+- **Memory over long drives.** Free heap is lower than stock (about 12 KB less), and one board's low point hit 5 KB.
+  No reboots so far.
 - **The TF card slot.** Untested with a card.
 
 The dongle has no GPS: GPIO 4 is the LED clock, and the Qwiic port sits on UART0.
@@ -33,9 +35,9 @@ The dongle has no GPS: GPIO 4 is the LED clock, and the Qwiic port sits on UART0
 Grab the images from [Releases](https://github.com/Aediliss/wardriveesp-tdongle-c5/releases).
 
 - **A board already running WardriveESP:** update it over its USB session, with no button presses:
-  `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.8-tdongle_c5-app.bin` (needs pyserial).
+  `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.11-tdongle_c5-app.bin` (needs pyserial).
 - **A fresh board:**
-  `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.8-tdongle_c5-merged.bin`.
+  `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.11-tdongle_c5-merged.bin`.
   On ESP32-C5 rev 1.0 chips, hold BOOT while plugging in and add `--before no-reset`.
 
 **Accepting a firmware update in Wardrive Go installs stock WardriveESP.** The board keeps working, but the screen and
@@ -52,7 +54,7 @@ idf.py -B build-tdongle -D SDKCONFIG=build-tdongle/sdkconfig \
 
 ## History
 
-The first commit is RocketGod's 1.7.8 source zip, untouched. Everything after it is the T-Dongle work, so comparing
+The first commit is RocketGod's 1.7.11 source zip, untouched. Everything after it is the T-Dongle work, so comparing
 `main` against that first commit gives the whole change.
 
 ## License

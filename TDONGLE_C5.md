@@ -1,11 +1,12 @@
-# WardriveESP 1.7.8: LilyGO T-Dongle C5 support (screen, LED, button)
+# WardriveESP 1.7.11: LilyGO T-Dongle C5 support (screen, LED, button)
 
-Changes to the 1.7.8 source zip from rocketgod.dev/WardriveESP. Take it whole, in part, or rewrite it however
+Changes to the 1.7.11 source zip from rocketgod.dev/WardriveESP. Take it whole, in part, or rewrite it however
 suits the codebase. It's MIT like the rest.
 
-**Status: still testing.** It runs on six T-Dongle C5s: five ESP32-C5 rev 1.2 and one rev 1.0. The screen, the LED and
-the button all work, and the dongles link and scan with Wardrive Go. I'm still running longer drives and watching memory
-(see "Memory" below).
+**Status: still testing.** It runs on T-Dongle C5s with both chip revisions (ESP32-C5 rev 1.2 and rev 1.0). The
+screen, the LED and the button all work, and the dongles link and scan with Wardrive Go. The merged image has been
+flashed with a full erase, as the web flasher does, and boots with default settings. I'm still running longer drives
+and watching memory (see "Memory" below).
 
 ## What it does
 
@@ -45,7 +46,10 @@ the button all work, and the dongles link and scan with Wardrive Go. I'm still r
   in `ext_build` and to `board_pin_busy` (0-7, 10, 23, 28).
 - **Start order:** in `board_init`, `lcd_start`, then `sdrun_init`, then `led_start` (APA102 path, no RMT channel),
   then the button task.
-- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays `1.7.8`, so the app's update check is unaffected.
+- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays upstream's (`1.7.11`), so the app's update check is
+  unaffected.
+- **Picking a board by hand (1.7.10):** in a T-Dongle build there's nothing to pick. `board_init` skips both the
+  hand-picked path and the probes, and `picked` stays `BOARD_NONE`.
 - **Diff by file:** `Kconfig.projbuild`, `lcd.c/.h`, `lcd_draw.c`, `wardrive_bridge.c` (about 110 lines),
   `sdkconfig.defaults.tdongle_c5`, `tools/lcd_preview.c`.
 
@@ -69,11 +73,14 @@ Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wro
 
 ## Known issues and open questions
 
-- **Memory.** Free heap ranges from 17 to 64 KB across six boards, depending on what each is doing (the stock build
-  showed 45 KB in a USB session). The lowest low-water mark so far is 5 KB, on a board in a phone link. No reboots
-  seen so far. If it gets tight, the
+- **Memory.** On 1.7.11, free heap in a USB session is 26-29 KB on this build, against 39-41 KB on stock 1.7.11 on
+  the same dongles. The screen task, the LED task, the button task and the TF slot take the difference. The lowest
+  low-water mark seen is 5 KB, on a 1.7.8 build in a phone link. No reboots seen so far. If it gets tight, the
   candidates are the LED task (4 KB stack, kept as upstream sized it) and the button task (3 KB). I haven't measured
   their high-water marks yet.
+- **USB OTA sometimes aborts near the end.** About one update in five on this build ends `WD:OTA error=aborted` at
+  about 99%. A retry goes through, and the running firmware is untouched either way. It might be memory: it happens
+  most on the boards with the least free heap.
 - **No GPS.** The only C5 GPS pin, `CONFIG_WARDRIVEESP_GPS_RX_GPIO` 4, is this board's LED clock, so the board is
   marked busy there and the GPS stays off. The Qwiic port is on UART0 (11/12). Using it would mean moving the console
   to USB-JTAG only and pointing the GPS at UART1 on 12/11. I didn't want to touch the UART link without knowing your
@@ -84,12 +91,12 @@ Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wro
 
 ## Files
 
-- The whole change is the commits after the first one, which imports the untouched 1.7.8 zip. Compare `main` against
+- The whole change is the commits after the first one, which imports the untouched 1.7.11 zip. Compare `main` against
   that first commit, or apply the `.patch` from the release with `git apply` inside the zip's `source/` directory.
 - Release assets: `-merged.bin` (full image, flash at 0x0), `-app.bin` (OTA), and the same `.patch`.
 - `docs/screens-160x80.png`: every scene rendered by `lcd_preview`.
 - `tools/wdusb.py`: a small host script for the USB session (`caps`, `cmd`, `ota`, `log`). It opens the port without
-  resetting the board.
+  resetting the board, and gives up on a board that stops reading for 5 s.
 
 Build (ESP-IDF 5.5.6):
 
