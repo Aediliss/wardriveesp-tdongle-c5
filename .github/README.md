@@ -15,6 +15,9 @@ It uses the dongle's screen, RGB LED and button. This is not an official release
 
 Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_C5.md).
 
+**Also: an ESP32-2432S028 "Cheap Yellow Display" build** (classic ESP32, 2.4 GHz), running on one CYD. See
+[CYD_2432S028.md](../CYD_2432S028.md) and the `cyd` releases.
+
 **Also: a LilyGO T-Display C5 test build**, not yet run on hardware. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
 `tdisplay` releases.
 
