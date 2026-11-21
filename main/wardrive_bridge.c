@@ -3588,12 +3588,14 @@ static void board_init(void) {
     // The build is the identity: no probes (the other boards' would drive its pins) and nothing to pick by hand.
     s_has_lcd = lcd_probe_tdongle();
     const board_t picked = BOARD_NONE;
+    (void)stored_board;
     (void)crumb_gauge_probe;   // kept for the other builds
     (void)board_is_awok;
 #elif CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
     // The build is the identity: no probes (the other boards' would drive its pins) and nothing to pick by hand.
     s_has_lcd = lcd_probe_tdisplay();
     const board_t picked = BOARD_NONE;
+    (void)stored_board;
     (void)tdisplay_gauge_probe();
     (void)crumb_gauge_probe;
     (void)board_is_awok;
