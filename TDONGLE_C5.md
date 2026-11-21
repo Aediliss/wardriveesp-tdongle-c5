@@ -25,12 +25,13 @@ and watching memory (see "Memory" below).
   frame, with the 5-bit global brightness carrying the coarse level, and only when the color changes. Reports
   `led=ring1`, so the app's `led alert ...` patterns and colors play on it the way they do on the Biscuit Pro.
   `s_led_alert_only` keeps it dark otherwise: no idle breath and no link swirl (the screen shows `LINKED`).
-- **Button** (BOOT, GPIO 28), polled and debounced. It reuses `on_touch`:
+- **Button** (BOOT, GPIO 28), polled and debounced by the LED task each frame (no task of its own). It reuses
+  `on_touch`:
   - tap: wake from stealth, else dismiss the alert, else the other page;
   - double tap: `led bright` (alert brightness) steps 10, 25, 50, 100 (saved);
   - hold 1 s: stealth on/off (saved).
-- **TF slot**: on the screen's bus and handed to `sdrun_init` like the Koko/Mini slots. Untested with a card. Offline
-  runs need a GPS anyway (below).
+- **TF slot: not used.** Offline runs need a GPS fix, and this board has no GPS pin (below), so `sdrun_init` isn't
+  called. A card's writer task would only take memory. The slot's select (23) is still held idle on the shared bus.
 
 ## How it's wired in
 
@@ -44,8 +45,8 @@ and watching memory (see "Memory" below).
 - **Board id appended at the end of `board_t`**, so the advert's board byte for existing boards doesn't move. CAPS sends
   `board=generic model=tdongle_c5` (it's in the "newer" list), `led=ring1`, `disp=160x80`. Added to the `screen` flag
   in `ext_build` and to `board_pin_busy` (0-7, 10, 23, 28).
-- **Start order:** in `board_init`, `lcd_start`, then `sdrun_init`, then `led_start` (APA102 path, no RMT channel),
-  then the button task.
+- **Start order:** in `board_init`, `lcd_start`, then `led_start` (APA102 path, no RMT channel; its 3.5 KB task also
+  polls the button).
 - **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays upstream's (`1.7.11`), so the app's update check is
   unaffected.
 - **Picking a board by hand (1.7.10):** in a T-Dongle build there's nothing to pick. `board_init` skips both the
@@ -73,11 +74,12 @@ Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wro
 
 ## Known issues and open questions
 
-- **Memory.** On 1.7.11, free heap in a USB session is 26-29 KB on this build, against 39-41 KB on stock 1.7.11 on
-  the same dongles. The screen task, the LED task, the button task and the TF slot take the difference. The lowest
-  low-water mark seen is 5 KB, on a 1.7.8 build in a phone link. No reboots seen so far. If it gets tight, the
-  candidates are the LED task (4 KB stack, kept as upstream sized it) and the button task (3 KB). I haven't measured
-  their high-water marks yet.
+- **Memory.** This build adds the screen task (4 KB stack, upstream's), its 2.5 KB strip buffer, and one 3.5 KB task
+  for the LED and the button. Measured high-water marks: the LED effects use about 0.6 KB of stack, and the button's
+  actions about 2 KB more. 1.4 KB is still free after every pattern and every button action. An earlier layout (a
+  4 KB LED task, a separate 3 KB button task and the SD writer) dipped to a 5 KB heap low point on a rev 1.0 dongle
+  linked to a phone. Folding the button into the LED task and dropping SD gave back about 3.5 KB. No reboots seen so
+  far; still being watched on long drives.
 - **USB OTA sometimes aborts near the end.** About one update in five on this build ends `WD:OTA error=aborted` at
   about 99%. A retry goes through, and the running firmware is untouched either way. It might be memory: it happens
   most on the boards with the least free heap.

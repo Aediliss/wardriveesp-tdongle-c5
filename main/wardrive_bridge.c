@@ -2718,6 +2718,10 @@ static void hue_rgb(float h, float out[3]) {   // h in degrees, full saturation 
 
 #define BREATH_MS 4500
 
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+static void td_button_poll(void);
+#endif
+
 static void led_task(void *arg) {
     (void)arg;
     float px[LED_MAX][3], err[LED_MAX][3] = {{0}}, spark[LED_MAX] = {0};
@@ -2726,6 +2730,9 @@ static void led_task(void *arg) {
     bool dark = false;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(LED_FRAME_MS));
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+        if (s_led_apa102) td_button_poll();   // the T-Dongle's BOOT button rides on this task: no task of its own
+#endif
         if (s_led_quit) {   // led_stop: leave the pixels dark, then end; led_stop frees the channel
             if (!s_led_paused) { memset(out, 0, sizeof(out)); led_show(out); }
             s_led_quit = false;
@@ -2878,7 +2885,8 @@ static void led_start(int gpio, int pixels) {
     if (s_led_apa102) {   // no RMT: the APA102 is bit-banged (lcd_apa102_show)
         s_led_gpio = gpio;
         s_led_n = 1;
-        if (xTaskCreate(led_task, "wd_led", 4096, NULL, 1, &s_led_task) != pdPASS) { s_led_n = 0; ESP_LOGW(TAG, "LED task create failed"); }
+        // 3.5 KB: the effects use about 0.6 KB of stack, the button's actions (log line, NVS write) about 2 KB.
+        if (xTaskCreate(led_task, "wd_led", 3584, NULL, 1, &s_led_task) != pdPASS) { s_led_n = 0; ESP_LOGW(TAG, "LED task create failed"); }
         return;
     }
     rmt_tx_channel_config_t cc = led_channel_config(gpio);
@@ -2948,7 +2956,7 @@ __attribute__((unused)) static void on_touch(lcd_touch_ev_t ev) {
 #else
 #define TD_BTN2_GPIO  -1
 #endif
-#define TD_POLL_MS    15
+#define TD_POLL_MS    15   // the T-Display's button task; on the T-Dongle the LED task polls every frame (16 ms)
 #define TD_HOLD_MS    1000
 #define TD_DOUBLE_MS  320
 static void td_tap(void) {
@@ -2968,18 +2976,20 @@ static void td_double(void) {
     snprintf(label, sizeof(label), "LED %u%%", (unsigned)next);
     lcd_alert(label, 1200, false, 0x00E5FF, false);
 }
-static void td_button_task(void *arg) {
-    (void)arg;
-    gpio_config_t io = { .pin_bit_mask = 1ULL << TD_BTN_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
+static void td_button_poll(void) {
+    static bool ready, was, held;
+    static int stable, taps;
+    static uint32_t down_at, up_at;
+    if (!ready) {
+        gpio_config_t io = { .pin_bit_mask = 1ULL << TD_BTN_GPIO, .mode = GPIO_MODE_INPUT, .pull_up_en = GPIO_PULLUP_ENABLE };
 #if TD_BTN2_GPIO >= 0
-    io.pin_bit_mask |= 1ULL << TD_BTN2_GPIO;
+        io.pin_bit_mask |= 1ULL << TD_BTN2_GPIO;
 #endif
-    gpio_config(&io);
-    bool was = false, held = false;
-    int stable = 0, taps = 0;
-    uint32_t down_at = 0, up_at = 0;
-    for (;;) {
-        vTaskDelay(pdMS_TO_TICKS(TD_POLL_MS));
+        gpio_config(&io);
+        ready = true;
+        return;
+    }
+    {
         bool raw = gpio_get_level(TD_BTN_GPIO) == 0;
 #if TD_BTN2_GPIO >= 0
         raw = raw || gpio_get_level(TD_BTN2_GPIO) == 0;
@@ -3005,6 +3015,15 @@ static void td_button_task(void *arg) {
         }
     }
 }
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+static void td_button_task(void *arg) {
+    (void)arg;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(TD_POLL_MS));
+        td_button_poll();
+    }
+}
+#endif
 #endif
 
 // `led <event> [rrggbb] [seconds]`, `led bright <0-100>`, `led stealth on|off`, `led` alone for the state.
@@ -3675,15 +3694,14 @@ static void board_init(void) {
     }
 #endif
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
-    // The screen first, then the LED (which loads the saved brightness and stealth and hands stealth to the screen),
-    // then the button.
+    // The screen first, then the LED (which loads the saved brightness and stealth and hands stealth to the screen).
     if (s_board == BOARD_TDONGLE_C5 && s_has_lcd) {
+        // No sdrun_init: offline runs need a GPS fix and this board has no GPS pin, so a card's writer task would only
+        // take memory. The LED task also polls the button.
         lcd_start(b->name, FW_VERSION, lcd_fill);
-        sdrun_init(b->id, b->name, FW_VERSION);   // the TF slot on the screen's bus, mounted in the background
         s_led_apa102 = true;
         s_led_alert_only = true;   // the LED stays dark until an alert
         led_start(-1, 1);
-        if (xTaskCreate(td_button_task, "wd_btn", 3072, NULL, 2, NULL) != pdPASS) ESP_LOGW(TAG, "button task create failed");
     }
 #endif
 #if CONFIG_IDF_TARGET_ESP32C6

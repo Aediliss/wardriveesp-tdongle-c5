@@ -26,7 +26,7 @@ It runs on six T-Dongle C5s and links and scans with Wardrive Go. Still being ch
 
 - **Memory over long drives.** Free heap is lower than stock (about 12 KB less), and one board's low point hit 5 KB.
   No reboots so far.
-- **The TF card slot.** Untested with a card.
+- **The TF card slot** isn't used: offline runs need GPS, which this board can't have.
 
 The dongle has no GPS: GPIO 4 is the LED clock, and the Qwiic port sits on UART0.
 
