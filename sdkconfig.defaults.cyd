@@ -1,0 +1,7 @@
+# ESP32-2432S028 ("Cheap Yellow Display") build, classic ESP32. Use on top of sdkconfig.defaults:
+#   idf.py -B build-cyd -D SDKCONFIG=build-cyd/sdkconfig \
+#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.cyd" set-target esp32 build
+CONFIG_WARDRIVEESP_BOARD_CYD=y
+# The classic ESP32's IRAM is smaller than the C5's: Wi-Fi's IRAM speed-up doesn't fit beside NimBLE and UART-in-IRAM.
+CONFIG_ESP_WIFI_IRAM_OPT=n
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n

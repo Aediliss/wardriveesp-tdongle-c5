@@ -32,6 +32,21 @@ config WARDRIVEESP_TDISPLAY_FLIP
     default n
     depends on WARDRIVEESP_BOARD_TDISPLAY_C5
 
+config WARDRIVEESP_BOARD_CYD
+    bool "ESP32-2432S028 \"Cheap Yellow Display\" build (2.8in screen, RGB LED, touch as a button)"
+    default n
+    depends on IDF_TARGET_ESP32
+    help
+        A build for the ESP32-2432S028 (CYD) only: the board is taken as a CYD without probing, its 2.8" 240x320
+        ILI9341 shows the dashboard (portrait), its RGB LED (GPIO 4/16/17, active low) lights only while an app alert
+        plays, and a touch anywhere on the screen (the XPT2046's pen-down line, GPIO 36) or BOOT (GPIO 0) works like a
+        button. 2.4 GHz only (classic ESP32). Never enable this for any other board: it drives GPIO 2, 4, 12-17 and 21.
+
+config WARDRIVEESP_CYD_INVERT
+    bool "CYD: invert the panel's colors (some ST7789/IPS clones)"
+    default n
+    depends on WARDRIVEESP_BOARD_CYD
+
 config WARDRIVEESP_GPS_ENABLE
     bool "GPS receiver (UART NMEA)"
     default y

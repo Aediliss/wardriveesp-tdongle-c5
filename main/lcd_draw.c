@@ -257,7 +257,9 @@ static void status_pill(const lcd_frame_t *f) {
     else snprintf(b, sizeof(b), "%luh%02lu", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60));
     int clock_x = 222 - text_w(&font_small, b, 0);
     text(&font_small, clock_x, 69, b, C_DIM);
-    const char *what = st->usb ? "USB" : st->ble ? "BLUETOOTH" : sd ? "SAVING TO SD" :
+    // Linked over Bluetooth reads PHONE: shorter than BLUETOOTH (the phone's name gets the room) and never mistaken
+    // for a Bluetooth scan.
+    const char *what = st->usb ? "USB" : st->ble ? "PHONE" : sd ? "SAVING TO SD" :
                        st->sd_wait_gps ? "NO GPS FIX" : st->no_slot ? "SCANNING" : "NOT SAVING";   // no phone and no card: nothing is kept
     text_ex(&font_mid, 38, 71, what, 1, c, c, SOLID, 16);
     if (linked && st->holder[0]) {
@@ -265,16 +267,18 @@ static void status_pill(const lcd_frame_t *f) {
         strncpy(h, st->holder, sizeof(h) - 1);
         h[sizeof(h) - 1] = 0;
         int hx = 38 + text_w(&font_mid, what, 1) + 7, room = clock_x - 8 - hx;
-        if (text_w(&font_mid, h, 0) > room) {   // shortened to fit, with an ellipsis
+        // A long name drops to the small font before it gets shortened.
+        const lcd_font_t *hf = text_w(&font_mid, h, 0) <= room ? &font_mid : &font_small;
+        if (text_w(hf, h, 0) > room) {   // shortened to fit, with an ellipsis
             char t[sizeof(h) + 3];
             for (size_t n = strlen(h); n > 0; n--) {
                 h[n - 1] = 0;
                 snprintf(t, sizeof(t), "%s...", h);
-                if (text_w(&font_mid, t, 0) <= room) break;
+                if (text_w(hf, t, 0) <= room) break;
             }
             strncpy(h, t, sizeof(h) - 1);
         }
-        text(&font_mid, hx, 71, h, C_WHITE);
+        text(hf, hx, hf == &font_mid ? 71 : 69, h, C_WHITE);
     }
 }
 
@@ -357,9 +361,10 @@ static void tiles(const lcd_frame_t *f) {
 
 static void spectrum(const lcd_frame_t *f) {
     const int base = 296, top = 40;
+    const bool b24 = f->st.band24_only;   // no 5 GHz radio: the 14 channels across the whole width, no empty half
     hgrad(6, base + 1, 228, 1, C_EDGE, C_EDGE);
-    for (int i = 0; i < LCD_ACT_N; i++) {
-        int x = i < 14 ? 8 + i * 6 : 96 + (i - 14) * 5, bw = i < 14 ? 5 : 4;
+    for (int i = 0; i < (b24 ? 14 : LCD_ACT_N); i++) {
+        int x = b24 ? 8 + i * 16 : i < 14 ? 8 + i * 6 : 96 + (i - 14) * 5, bw = b24 ? 13 : i < 14 ? 5 : 4;
         int h = f->act[i] * top / 250;
         if (i == f->cur) {
             if (h < 4) h = 4;
@@ -374,7 +379,7 @@ static void spectrum(const lcd_frame_t *f) {
         }
     }
     text(&font_small, 8, 314, "2.4 GHz", C_DIM);
-    text(&font_small, 96, 314, "5 GHz", C_DIM);
+    if (!b24) text(&font_small, 96, 314, "5 GHz", C_DIM);
     if (f->st.sd_waiting) {   // runs on the card for the app to take, in the version's place
         char b[24];
         snprintf(b, sizeof(b), "%lu RUN%s ON SD", (unsigned long)f->st.sd_waiting, f->st.sd_waiting == 1 ? "" : "S");

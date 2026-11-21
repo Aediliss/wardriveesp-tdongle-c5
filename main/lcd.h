@@ -14,6 +14,7 @@ typedef struct {
     char     holder[17];     // the app's nickname ("" = didn't say)
     uint32_t captures;       // handshakes + PMKIDs this session
     uint32_t bt_devices;     // Bluetooth devices last window (BT mode)
+    bool     band24_only;    // the chip has no 5 GHz radio (classic ESP32, C3, S3...): the band strip shows 2.4 GHz only
     int      batt_pct;       // -1 = no gauge
     uint32_t aps_live;       // APs heard in the last 20-30 s
     uint32_t aps_session;    // unique APs since boot
@@ -59,6 +60,9 @@ bool lcd_probe_tdongle(void);
 /// LilyGO T-Display C5 (CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5 builds only, false otherwise): opens its bus and keeps
 /// its 170x320 ST7789. No hardware gate: the build is the identity.
 bool lcd_probe_tdisplay(void);
+/// ESP32-2432S028 "CYD" (CONFIG_WARDRIVEESP_BOARD_CYD builds only, false otherwise): opens its HSPI bus and keeps its
+/// 240x320 ILI9341. No hardware gate: the build is the identity.
+bool lcd_probe_cyd(void);
 /// The T-Dongle's APA102 RGB LED (CI 4 / DI 5), one frame, 0-255 per channel. A no-op on other boards.
 void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b);
 /// An alert banner is on the screen now.

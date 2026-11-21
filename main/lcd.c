@@ -42,6 +42,9 @@ __attribute__((unused)) static const pins_t PINS_TDONGLE = { 7, 2, 6, 10, 3, 1, 
 // LilyGO T-Display C5 (its board_config.h): SCLK 7 / MOSI 9, panel CS 26 / DC 8 / reset 23, backlight 25. Write-only
 // panel, no card slot.
 __attribute__((unused)) static const pins_t PINS_TDISPLAY = { -1, 9, 7, 26, 8, 23, -1, -1 };
+// ESP32-2432S028 "CYD": the panel on HSPI's own IO-MUX pins (MISO 12, MOSI 13, SCLK 14, CS 15), DC 2, reset tied to EN,
+// backlight 21. (Its touch chip and microSD slot sit on other pins, not this bus.)
+__attribute__((unused)) static const pins_t PINS_CYD = { 12, 13, 14, 15, 2, -1, -1, -1 };
 static const pins_t *s_pins = &PINS_C5;
 #define PIN_MISO     (s_pins->miso)
 #define PIN_MOSI     (s_pins->mosi)
@@ -212,6 +215,9 @@ __attribute__((unused)) static const panel_t WS35 = { "320x480 ST7796", "320x480
                               INIT_ST7796, sizeof(INIT_ST7796) / sizeof(INIT_ST7796[0]) };
 __attribute__((unused)) static const panel_t WS147_C5 = { "172x320 ST7789", "172x320", 172, 320, 34, 0, 10, false, 40000000,
                               INIT_ST7789, sizeof(INIT_ST7789) / sizeof(INIT_ST7789[0]) };
+// CYD: the Koko's ILI9341 setup (portrait, BGR) at 40 MHz on the IO-MUX pins. Backlight on when high.
+__attribute__((unused)) static const panel_t CYD = { "240x320 ILI9341", "240x320", 240, 320, 0, 0, 21, false, 40000000,
+                              INIT_ILI9341, sizeof(INIT_ILI9341) / sizeof(INIT_ILI9341[0]) };
 // The 170 columns sit 35 in from the controller's edge (LilyGO: esp_lcd_panel_set_gap 35). Backlight on when high.
 __attribute__((unused)) static const panel_t TDISPLAY = { "170x320 ST7789", "170x320", 170, 320, 35, 0, 25, false, 40000000,
                               INIT_ST7789_TD, sizeof(INIT_ST7789_TD) / sizeof(INIT_ST7789_TD[0]) };
@@ -221,6 +227,7 @@ __attribute__((unused)) static const panel_t TDONGLE = { "160x80 ST7735S", "160x
                               INIT_ST7735S_160, sizeof(INIT_ST7735S_160) / sizeof(INIT_ST7735S_160[0]) };
 
 static const panel_t *s_panel;
+__attribute__((unused)) static bool s_cyd_invert;   // CONFIG_WARDRIVEESP_CYD_INVERT: inversion on after the setup
 /// Either Waveshare 1.47 (C6 or C5): its card slot stays unused.
 __attribute__((unused)) static bool is_ws147(void) { return s_panel == &WS147 || s_panel == &WS147_C5; }
 static spi_device_handle_t s_dev;
@@ -592,6 +599,33 @@ bool lcd_probe_tdisplay(void) {
     snprintf(s_probe_note, sizeof(s_probe_note), "tdisplay build");
     ESP_LOGI(TAG, "tdisplay: bus up");
     s_panel = &TDISPLAY;
+    return true;
+#endif
+}
+
+// ── ESP32-2432S028 "CYD" (CONFIG_WARDRIVEESP_BOARD_CYD builds only) ──
+bool lcd_probe_cyd(void) {
+#if !CONFIG_IDF_TARGET_ESP32 || !CONFIG_WARDRIVEESP_BOARD_CYD
+    return false;
+#else
+    if (s_bus) return s_panel == &CYD;
+    s_pins = &PINS_CYD;
+    gpio_set_direction(PIN_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_CS, 1);
+    gpio_set_direction(CYD.bl, GPIO_MODE_OUTPUT); gpio_set_level(CYD.bl, 0);   // dark until lcd_start
+    spi_bus_config_t bc = { .mosi_io_num = PIN_MOSI, .miso_io_num = PIN_MISO, .sclk_io_num = PIN_SCLK,
+                            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = LCD_W * SH * 2 + 16 };
+    if (spi_bus_initialize(HOST, &bc, SPI_DMA_CH_AUTO) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+    s_bus = true;
+    s_sd_cs = false;
+    gpio_set_direction(PIN_DC, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_DC, 1);
+    if (add_device(CYD.hz, false) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+#if CONFIG_WARDRIVEESP_CYD_INVERT
+    s_cyd_invert = true;
+#endif
+    snprintf(s_probe_note, sizeof(s_probe_note), "cyd build");
+    ESP_LOGI(TAG, "cyd: bus up");
+    s_panel = &CYD;
     return true;
 #endif
 }
@@ -982,6 +1016,7 @@ void lcd_start(const char *board, const char *version, lcd_fill_fn fill_fn) {
         if (cmd(in->c, in->p, in->n) != ESP_OK) { lcd_bus_unlock(); ESP_LOGW(TAG, "lcd didn't take its setup"); return; }
         if (in->ms) vTaskDelay(pdMS_TO_TICKS(in->ms));
     }
+    if (s_cyd_invert) cmd(0x21, NULL, 0);   // inversion on (IPS clones of the CYD)
     s_t0 = now_ms();
     lcd_frame_t f;
     gather(&f, s_t0);

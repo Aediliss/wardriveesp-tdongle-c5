@@ -114,6 +114,16 @@ int main(int argc, char **argv) {
     f.st.captures = 0;
     f.st.bt_devices = 41;
     save(dir, "3d-dashboard-bt", &f);
+    strcpy(f.st.holder, "iPhone");
+    save(dir, "3e-dashboard-iphone", &f);
+    f.st.band24_only = true;   // a 2.4 GHz-only chip (the CYD's classic ESP32)
+    f.st.channel = 6;
+    f.cur = lcd_act_index(6);
+    strcpy(f.st.mode, "WIFI");
+    strcpy(f.st.holder, "Jeremy's OnePlus");
+    save(dir, "3f-dashboard-24only", &f);
+    f.st.band24_only = false;
+    strcpy(f.st.holder, "Jeremy's OnePlus");
     f.st.ble = false;
     f.st.sd_log = true;
     f.st.sd_log = false;
