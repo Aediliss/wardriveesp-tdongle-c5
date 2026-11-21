@@ -88,8 +88,9 @@ Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wro
   to USB-JTAG only and pointing the GPS at UART1 on 12/11. I didn't want to touch the UART link without knowing your
   plans for it.
 - **The rev 1.0 (eco2) C5s** don't auto-reset into the ROM bootloader from esptool or the web flasher. You need to hold
-  BOOT while plugging in, then use `--before no-reset`. After the first flash, USB OTA (`ota begin` on the session)
-  avoids that.
+  BOOT while plugging in, then use `--before no-reset`. On the one I have, a full-chip erase (`--erase-all`) also
+  drops the USB connection partway through, so write the merged image without it. USB OTA works on it too, but less
+  reliably than on rev 1.2: some days it took several tries, and some days I fell back to BOOT and esptool.
 
 ## Files
 

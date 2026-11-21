@@ -38,7 +38,8 @@ Grab the images from [Releases](https://github.com/Aediliss/wardriveesp-tdongle-
   `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.11-tdongle_c5-app.bin` (needs pyserial).
 - **A fresh board:**
   `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.11-tdongle_c5-merged.bin`.
-  On ESP32-C5 rev 1.0 chips, hold BOOT while plugging in and add `--before no-reset`.
+  On ESP32-C5 rev 1.0 chips, hold BOOT while plugging in, add `--before no-reset`, and leave out `--erase-all`: a
+  full-chip erase drops their USB connection.
 
 **Accepting a firmware update in Wardrive Go installs stock WardriveESP.** The board keeps working, but the screen and
 LED go unused.
