@@ -1,6 +1,6 @@
 # WardriveESP for the LilyGO T-Dongle C5
 
-T-Dongle C5 support for [RocketGod's WardriveESP](https://rocketgod.dev/WardriveESP/), built on the 1.7.11 source (MIT).
+T-Dongle C5 support for [RocketGod's WardriveESP](https://rocketgod.dev/WardriveESP/), built on the 1.7.12 source (MIT).
 It uses the dongle's screen, RGB LED and button. This is not an official release, and it's **still in testing**.
 
 ![Every screen the T-Dongle build draws](../docs/screens-160x80.png)
@@ -18,7 +18,8 @@ Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_
 **Also: an ESP32-2432S028 "Cheap Yellow Display" build** (classic ESP32, 2.4 GHz), running on one CYD. See
 [CYD_2432S028.md](../CYD_2432S028.md) and the `cyd` releases.
 
-**Also: a LilyGO T-Display C5 test build**, not yet run on hardware. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
+**Also: a LilyGO T-Display C5 test build**, not yet run on hardware. Stock WardriveESP supports the T-Display C5 itself
+since 1.7.12 (touch, both buttons, battery), so stock is the better pick for that board. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
 `tdisplay` releases.
 
 RocketGod's own README for WardriveESP is [README.md](../README.md).
@@ -27,8 +28,8 @@ RocketGod's own README for WardriveESP is [README.md](../README.md).
 
 It runs on six T-Dongle C5s and links and scans with Wardrive Go. Still being checked:
 
-- **Memory over long drives.** Free heap is lower than stock (about 12 KB less), and one board's low point hit 5 KB.
-  No reboots so far.
+- **Memory over long drives.** Since 1.7.12 the dongle's 8 MB of PSRAM takes the big buffers: about 75 KB of
+  internal RAM free in a USB session (26-29 KB on 1.7.11). No reboots so far.
 - **The TF card slot** isn't used: offline runs need GPS, which this board can't have.
 
 The dongle has no GPS: GPIO 4 is the LED clock, and the Qwiic port sits on UART0.
@@ -38,9 +39,9 @@ The dongle has no GPS: GPIO 4 is the LED clock, and the Qwiic port sits on UART0
 Grab the images from [Releases](https://github.com/Aediliss/wardriveesp-tdongle-c5/releases).
 
 - **A board already running WardriveESP:** update it over its USB session, with no button presses:
-  `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.11-tdongle_c5-app.bin` (needs pyserial).
+  `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.12-tdongle_c5-app.bin` (needs pyserial).
 - **A fresh board:**
-  `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.11-tdongle_c5-merged.bin`.
+  `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.12-tdongle_c5-merged.bin`.
   On ESP32-C5 rev 1.0 chips, hold BOOT while plugging in, add `--before no-reset`, and leave out `--erase-all`: a
   full-chip erase drops their USB connection.
 
@@ -58,8 +59,9 @@ idf.py -B build-tdongle -D SDKCONFIG=build-tdongle/sdkconfig \
 
 ## History
 
-The first commit is RocketGod's 1.7.11 source zip, untouched. Everything after it is the T-Dongle work, so comparing
-`main` against that first commit gives the whole change.
+The first commit is RocketGod's 1.7.11 source zip, untouched. His 1.7.12 zip comes in, also untouched, as the commit
+`WardriveESP 1.7.12 (upstream, unmodified)`, merged into this work. Comparing `main` against that commit gives the
+whole change.
 
 ## License
 
