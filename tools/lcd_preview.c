@@ -41,6 +41,10 @@ static void save_pages(const char *dir, const char *name, lcd_frame_t *f) {
     char n[64];
     f->w = 320; f->h = 480; f->touch = true;
     for (int p = 1; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
+    f->w = 240; f->h = 320;   // Koko V8 / AWOK Dual C5: touch
+    for (int p = 0; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-koko-page%d", name, p); save1(dir, n, f); }
+    f->w = 170; f->h = 320;   // the T-Display C5: the narrow panel with touch
+    for (int p = 0; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-td5-page%d", name, p); save1(dir, n, f); }
     f->page = 0; f->touch = false;
 }
 
@@ -74,6 +78,17 @@ int main(int argc, char **argv) {
     f.fresh = 12;
     save(dir, "2-dashboard", &f);
     save_pages(dir, "2-dashboard", &f);
+    // Linked over Bluetooth: a long holder name, a long single word, and a short one.
+    f.st.usb = false; f.st.ble = true;
+    strcpy(f.st.mode, "CAP");
+    strcpy(f.st.holder, "RocketGod's iPad");
+    save(dir, "2b-bt-long-name", &f);
+    strcpy(f.st.holder, "RocketGodWardriv");
+    save(dir, "2c-bt-one-word", &f);
+    strcpy(f.st.holder, "Oze");
+    save(dir, "2d-bt-short-name", &f);
+    f.st.ble = false; f.st.usb = true;
+    strcpy(f.st.holder, "Jeremy's OnePlus");
 
     f.st.usb = false;
     f.st.holder[0] = 0;

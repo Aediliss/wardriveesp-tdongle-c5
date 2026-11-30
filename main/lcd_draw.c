@@ -259,23 +259,32 @@ static void status_pill(const lcd_frame_t *f) {
     text(&font_small, clock_x, 69, b, C_DIM);
     const char *what = st->usb ? "USB" : st->ble ? "BLUETOOTH" : sd ? "SAVING TO SD" :
                        st->sd_wait_gps ? "NO GPS FIX" : st->no_slot ? "SCANNING" : "NOT SAVING";   // no phone and no card: nothing is kept
-    text_ex(&font_mid, 38, 71, what, 1, c, c, SOLID, 16);
+    char h[sizeof(st->holder) + 3] = "";
     if (linked && st->holder[0]) {
-        char h[sizeof(st->holder)];
-        strncpy(h, st->holder, sizeof(h) - 1);
-        h[sizeof(h) - 1] = 0;
-        int hx = 38 + text_w(&font_mid, what, 1) + 7, room = clock_x - 8 - hx;
-        if (text_w(&font_mid, h, 0) > room) {   // shortened to fit, with an ellipsis
-            char t[sizeof(h) + 3];
-            for (size_t n = strlen(h); n > 0; n--) {
-                h[n - 1] = 0;
-                snprintf(t, sizeof(t), "%s...", h);
-                if (text_w(&font_mid, t, 0) <= room) break;
+        // The holder's name beside the link: "BLUETOOTH" gives way to "BT" when the whole name won't fit beside it,
+        // a long name is cut back to whole words, and a name that would show only a few letters is left off.
+        int room_full = clock_x - 8 - (38 + text_w(&font_mid, what, 1) + 7);
+        if (st->ble && text_w(&font_mid, st->holder, 0) > room_full) what = "BT";
+        int room = clock_x - 8 - (38 + text_w(&font_mid, what, 1) + 7);
+        strlcpy(h, st->holder, sizeof(h));
+        if (text_w(&font_mid, h, 0) > room) {
+            char *sp = strrchr(h, ' ');
+            while (sp && text_w(&font_mid, h, 0) > room) { *sp = 0; sp = strrchr(h, ' '); }
+            size_t hl = strlen(h);   // "RocketGod's" cut from "RocketGod's iPad" reads better as "RocketGod"
+            if (hl > 2 && hl < strlen(st->holder) && h[hl - 1] == 's' && h[hl - 2] == 0x27) h[hl - 2] = 0;
+            if (text_w(&font_mid, h, 0) > room) {   // one long word: shortened with an ellipsis
+                char t[sizeof(h) + 3];
+                for (size_t n = strlen(h); n > 0; n--) {
+                    h[n - 1] = 0;
+                    snprintf(t, sizeof(t), "%s...", h);
+                    if (text_w(&font_mid, t, 0) <= room) break;
+                }
+                strlcpy(h, strlen(h) >= 4 ? t : "", sizeof(h));
             }
-            strncpy(h, t, sizeof(h) - 1);
         }
-        text(&font_mid, hx, 71, h, C_WHITE);
     }
+    text_ex(&font_mid, 38, 71, what, 1, c, c, SOLID, 16);
+    if (h[0]) text(&font_mid, 38 + text_w(&font_mid, what, 1) + 7, 71, h, C_WHITE);
 }
 
 /// Saving an offline run to the card: the board itself is collecting (linked, the phone is).
@@ -355,6 +364,16 @@ static void tiles(const lcd_frame_t *f) {
     tile(122, 208, "BT DEVICES", b, NULL, C_BLUE);
 }
 
+// Touch boards (Koko V8, AWOK Dual C5): which of the three pages shows, as dots at the bottom right.
+static void reg_dots(const lcd_frame_t *f) {
+    if (!f->touch) return;
+    for (int i = 0; i < 3; i++) {
+        int cx = 210 + i * 12;
+        if (i == f->page) circle(cx, 310, 4, 0, C_CYAN, 16);
+        else circle(cx, 310, 3, 1, C_DIM, 12);
+    }
+}
+
 static void spectrum(const lcd_frame_t *f) {
     const int base = 296, top = 40;
     hgrad(6, base + 1, 228, 1, C_EDGE, C_EDGE);
@@ -375,7 +394,14 @@ static void spectrum(const lcd_frame_t *f) {
     }
     text(&font_small, 8, 314, "2.4 GHz", C_DIM);
     text(&font_small, 96, 314, "5 GHz", C_DIM);
-    if (f->st.sd_waiting) {   // runs on the card for the app to take, in the version's place
+    if (f->touch) {   // touch boards: the page dots at the right, the runs on the card beside them (version: BOARD page)
+        if (f->st.sd_waiting) {
+            char b[32];
+            snprintf(b, sizeof(b), "%lu ON SD", (unsigned long)f->st.sd_waiting);
+            text_r(&font_small, 196, 314, b, C_MAG);
+        }
+        reg_dots(f);
+    } else if (f->st.sd_waiting) {   // runs on the card for the app to take, in the version's place
         char b[24];
         snprintf(b, sizeof(b), "%lu RUN%s ON SD", (unsigned long)f->st.sd_waiting, f->st.sd_waiting == 1 ? "" : "S");
         text_r(&font_small, 234, 314, b, C_MAG);
@@ -1085,6 +1111,8 @@ static void mini_sd_sent(const lcd_frame_t *f) {
 }
 
 // ── 172x320 (Waveshare ESP32-C6-LCD-1.47): the big screens' scenes, restacked for a narrow portrait panel ──
+static void bars(const lcd_frame_t *f, int from, int n, int x0, int slot, int bw, int base, int top);
+
 static void slim_header(const lcd_frame_t *f) {
     vgrad(0, 0, W, 30, C_HEAD0, C_HEAD1);
     const lcd_status_t *st = &f->st;
@@ -1222,7 +1250,102 @@ static void slim_spectrum(const lcd_frame_t *f) {
     }
     text(&font_small, 7, 316, "2.4", C_DIM);
     text(&font_small, 78, 316, "5 GHz", C_DIM);
-    text_r(&font_small, W - 8, 316, f->version, C_FAINT);
+    if (!f->touch) text_r(&font_small, W - 8, 316, f->version, C_FAINT);
+}
+
+// Touch boards (T-Display C5): which of the three pages shows, as dots at the bottom right, the current one lit.
+static void slim_dots(const lcd_frame_t *f) {
+    if (!f->touch) return;
+    for (int i = 0; i < 3; i++) {
+        int cx = W - 34 + i * 12;
+        if (i == f->page) circle(cx, 312, 4, 0, C_CYAN, 16);
+        else circle(cx, 312, 3, 1, C_DIM, 12);
+    }
+}
+
+// A page title under the header, with an optional right-hand value in its own color.
+static void slim_title(const char *t, const char *right, uint16_t rc) {
+    text_ex(&font_title, 7, 54, t, 1, C_CYAN, C_MAG, HORIZ, 16);
+    if (right) text_r(&font_small, W - 8, 53, right, rc);
+}
+
+// Page 2: every channel on its own bar. 2.4 GHz numbered at 1 / 6 / 11 / 14, 5 GHz at its band edges; the channel
+// being scanned right now lit in yellow with its number.
+static void slim_channels(const lcd_frame_t *f) {
+    background();
+    slim_header(f);
+    char cb[12] = "";
+    if (f->st.channel) snprintf(cb, sizeof(cb), "CH %u", f->st.channel);
+    slim_title("CHANNELS", cb[0] ? cb : NULL, C_YEL);
+
+    rrect(4, 64, W - 8, 116, 8, C_PANEL, 16);
+    rrect_line(4, 64, W - 8, 116, 8, 1, C_EDGE, 16);
+    text_ex(&font_small, 11, 79, "2.4 GHz", 1, C_DIM, C_DIM, SOLID, 16);
+    bars(f, 0, 14, 11, 11, 8, 158, 66);
+    static const int N24[] = { 1, 6, 11, 14 };
+    for (size_t i = 0; i < sizeof(N24) / sizeof(N24[0]); i++) {
+        char n[4];
+        snprintf(n, sizeof(n), "%d", N24[i]);
+        int idx = N24[i] - 1;
+        int x = 11 + idx * 11 + 4 - text_w(&font_small, n, 0) / 2;
+        if (x > W - 11 - text_w(&font_small, n, 0)) x = W - 11 - text_w(&font_small, n, 0);
+        text(&font_small, x, 174, n, idx == f->cur ? C_YEL : C_DIM);
+    }
+
+    rrect(4, 186, W - 8, 114, 8, C_PANEL, 16);
+    rrect_line(4, 186, W - 8, 114, 8, 1, C_EDGE, 16);
+    text_ex(&font_small, 11, 201, "5 GHz", 1, C_DIM, C_DIM, SOLID, 16);
+    bars(f, 14, 28, 11, 5, 4, 278, 62);
+    static const struct { int idx; const char *n; } L5[] = { {14, "36"}, {22, "100"}, {34, "149"} };
+    for (size_t i = 0; i < sizeof(L5) / sizeof(L5[0]); i++) {
+        int x = 11 + (L5[i].idx - 14) * 5 + 2 - text_w(&font_small, L5[i].n, 0) / 2;
+        if (x < 9) x = 9;
+        text(&font_small, x, 294, L5[i].n, L5[i].idx == f->cur ? C_YEL : C_DIM);
+    }
+    slim_dots(f);
+}
+
+// Page 3: the board itself, one fact a row.
+static void slim_row(int y, const char *label, const char *value, uint16_t vc) {
+    fill_a(8, y + 7, W - 16, 1, C_EDGE, 10);
+    text(&font_small, 9, y, label, C_DIM);
+    char v[32];
+    snprintf(v, sizeof(v), "%s", value);
+    int lw = text_w(&font_small, label, 0) + 18;
+    while (v[0] && text_w(&font_small, v, 0) > W - 9 - lw) v[strlen(v) - 1] = 0;
+    text_r(&font_small, W - 9, y, v, vc);
+}
+
+static void slim_info(const lcd_frame_t *f) {
+    background();
+    slim_header(f);
+    slim_title("BOARD", NULL, 0);
+    const lcd_status_t *st = &f->st;
+    bool linked = st->usb || st->ble;
+    char a[40], *b2 = NULL, b[32];
+    snprintf(a, sizeof(a), "%s", f->board);
+    if (text_w(&font_mid, a, 0) > W - 16 && (b2 = strchr(a, ' '))) *b2++ = 0;
+    const lcd_font_t *nf = text_w(&font_mid, a, 0) <= W - 16 && (!b2 || text_w(&font_mid, b2, 0) <= W - 16) ? &font_mid : &font_small;
+    text(nf, 8, 82, a, C_WHITE);
+    if (b2) text(nf, 8, 102, b2, C_WHITE);
+    int y = 128;
+    slim_row(y, "FIRMWARE", f->version, C_CYAN); y += 21;
+    slim_row(y, "LINK", st->usb ? "USB" : st->ble ? "BLUETOOTH" : "NONE", st->usb ? C_GREEN : st->ble ? C_CYAN : C_AMBER); y += 21;
+    slim_row(y, "HELD BY", linked && st->holder[0] ? st->holder : linked ? "A HOST" : "NOBODY", linked ? C_WHITE : C_DIM); y += 21;
+    uint32_t up = (f->now - f->t0) / 1000;
+    snprintf(b, sizeof(b), "%luh %02lum", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60));
+    slim_row(y, "UPTIME", b, C_WHITE); y += 21;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)f->run);
+    slim_row(y, linked ? "SENT" : "SEEN", b, C_WHITE); y += 21;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)f->session);
+    slim_row(y, "SESSION", b, C_WHITE); y += 21;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)st->captures);
+    slim_row(y, "CAPTURES", b, st->captures ? C_MAG : C_WHITE); y += 21;
+    if (st->batt_pct >= 0) snprintf(b, sizeof(b), "%d%%", st->batt_pct);
+    else snprintf(b, sizeof(b), "USB");
+    slim_row(y, "BATTERY", b, st->batt_pct < 0 ? C_DIM : st->batt_pct > 40 ? C_GREEN : st->batt_pct > 15 ? C_AMBER : C_RED);
+    if (f->touch) text(&font_small, 8, 316, "HOLD TO GO DARK", C_FAINT);
+    slim_dots(f);
 }
 
 static void slim_dashboard(const lcd_frame_t *f) {
@@ -1232,6 +1355,7 @@ static void slim_dashboard(const lcd_frame_t *f) {
     slim_count(f);
     slim_tiles(f, 190);
     slim_spectrum(f);
+    slim_dots(f);
 }
 
 static void slim_splash(const lcd_frame_t *f) {
@@ -1254,6 +1378,86 @@ static void slim_splash(const lcd_frame_t *f) {
     text(&font_small, (W - text_w(&font_small, a, 0)) / 2, b2 ? 282 : 296, a, C_DIM);
     if (b2) text(&font_small, (W - text_w(&font_small, b2, 0)) / 2, 298, b2, C_DIM);
     text(&font_small, (W - text_w(&font_small, f->version, 0)) / 2, 314, f->version, C_FAINT);
+}
+
+// ── 240x320 touch boards (Koko V8, AWOK Dual C5): two more pages a swipe away ──
+static void reg_title(const char *t, const char *right, uint16_t rc) {
+    text_ex(&font_title, 10, 60, t, 2, C_CYAN, C_MAG, HORIZ, 16);
+    if (right) text_r(&font_title, W - 10, 60, right, rc);
+}
+
+static void reg_channels(const lcd_frame_t *f) {
+    background();
+    header(f);
+    char cb[12] = "";
+    if (f->st.channel) snprintf(cb, sizeof(cb), "CH %u", f->st.channel);
+    reg_title("CHANNELS", cb[0] ? cb : NULL, C_YEL);
+
+    rrect(6, 70, W - 12, 112, 8, C_PANEL, 16);
+    rrect_line(6, 70, W - 12, 112, 8, 1, C_EDGE, 16);
+    text_ex(&font_small, 14, 86, "2.4 GHz", 1, C_DIM, C_DIM, SOLID, 16);
+    bars(f, 0, 14, 15, 15, 11, 162, 66);
+    for (int i = 0; i < 14; i++) {
+        if ((i % 2 || i == 12) && i != 13 && i != f->cur) continue;   // 1 3 5 7 9 11, 14 and the current one numbered
+        char n[4];
+        snprintf(n, sizeof(n), "%d", i + 1);
+        int x = 15 + i * 15 + 5 - text_w(&font_small, n, 0) / 2;
+        if (x > W - 13 - text_w(&font_small, n, 0)) x = W - 13 - text_w(&font_small, n, 0);
+        text(&font_small, x, 177, n, i == f->cur ? C_YEL : C_DIM);
+    }
+
+    rrect(6, 188, W - 12, 112, 8, C_PANEL, 16);
+    rrect_line(6, 188, W - 12, 112, 8, 1, C_EDGE, 16);
+    text_ex(&font_small, 14, 204, "5 GHz", 1, C_DIM, C_DIM, SOLID, 16);
+    bars(f, 14, 28, 14, 7, 5, 280, 64);
+    static const struct { int idx; const char *n; } L5[] = { {14, "36"}, {18, "52"}, {22, "100"}, {28, "124"}, {34, "149"}, {38, "165"} };
+    for (size_t i = 0; i < sizeof(L5) / sizeof(L5[0]); i++) {
+        int x = 14 + (L5[i].idx - 14) * 7 + 2 - text_w(&font_small, L5[i].n, 0) / 2;
+        if (x < 12) x = 12;
+        text(&font_small, x, 295, L5[i].n, L5[i].idx == f->cur ? C_YEL : C_DIM);
+    }
+    reg_dots(f);
+}
+
+static void reg_row(int y, const char *label, const char *value, uint16_t vc) {
+    fill_a(10, y + 8, W - 20, 1, C_EDGE, 10);
+    text_ex(&font_small, 12, y, label, 1, C_DIM, C_DIM, SOLID, 16);
+    char v[36];
+    snprintf(v, sizeof(v), "%s", value);
+    int lw = text_w(&font_small, label, 1) + 22;
+    const lcd_font_t *vf = text_w(&font_mid, v, 0) <= W - 12 - lw ? &font_mid : &font_small;
+    while (v[0] && text_w(vf, v, 0) > W - 12 - lw) v[strlen(v) - 1] = 0;
+    text_r(vf, W - 12, y + 1, v, vc);
+}
+
+static void reg_info(const lcd_frame_t *f) {
+    background();
+    header(f);
+    reg_title("BOARD", NULL, 0);
+    const lcd_status_t *st = &f->st;
+    bool linked = st->usb || st->ble;
+    char b[32];
+    text(text_w(&font_mid, f->board, 0) <= W - 20 ? &font_mid : &font_small, 10, 90, f->board, C_WHITE);
+    int y = 116;
+    reg_row(y, "FIRMWARE", f->version, C_CYAN); y += 22;
+    reg_row(y, "LINK", st->usb ? "USB" : st->ble ? "BLUETOOTH" : "NONE", st->usb ? C_GREEN : st->ble ? C_CYAN : C_AMBER); y += 22;
+    reg_row(y, "HELD BY", linked && st->holder[0] ? st->holder : linked ? "A HOST" : "NOBODY", linked ? C_WHITE : C_DIM); y += 22;
+    uint32_t up = (f->now - f->t0) / 1000;
+    snprintf(b, sizeof(b), "%luh %02lum", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60));
+    reg_row(y, "UPTIME", b, C_WHITE); y += 22;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)f->run);
+    reg_row(y, linked ? "SENT THIS RUN" : "SEEN THIS RUN", b, C_WHITE); y += 22;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)f->session);
+    reg_row(y, "SESSION APS", b, C_WHITE); y += 22;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)st->captures);
+    reg_row(y, "CAPTURES", b, st->captures ? C_MAG : C_WHITE); y += 22;
+    snprintf(b, sizeof(b), "%lu", (unsigned long)st->sd_waiting);
+    reg_row(y, "RUNS ON SD", b, st->sd_waiting ? C_MAG : C_DIM); y += 22;
+    if (st->batt_pct >= 0) snprintf(b, sizeof(b), "%d%%", st->batt_pct);
+    else snprintf(b, sizeof(b), "USB POWER");
+    reg_row(y, "BATTERY", b, st->batt_pct < 0 ? C_DIM : st->batt_pct > 40 ? C_GREEN : st->batt_pct > 15 ? C_AMBER : C_RED);
+    text(&font_small, 10, 314, "HOLD TO GO DARK", C_FAINT);
+    reg_dots(f);
 }
 
 static void slim_update(const lcd_frame_t *f) {
@@ -1536,5 +1740,7 @@ void lcd_draw_strip(uint16_t *strip, int y0, const lcd_frame_t *f) {
     else if (f->st.sd_send && !slim && !xl) mini ? mini_sd_send(f) : sd_send_scene(f);
     else if (f->now - f->t0 < 2200) mini ? mini_splash(f) : slim ? slim_splash(f) : xl ? xl_splash(f) : splash(f);
     else if (xl) f->page == 1 ? xl_channels(f) : f->page == 2 ? xl_info(f) : xl_dashboard(f);
-    else mini ? mini_dashboard(f) : slim ? slim_dashboard(f) : dashboard(f);
+    else if (slim) f->page == 1 ? slim_channels(f) : f->page == 2 ? slim_info(f) : slim_dashboard(f);
+    else if (!mini && f->touch) f->page == 1 ? reg_channels(f) : f->page == 2 ? reg_info(f) : dashboard(f);
+    else mini ? mini_dashboard(f) : dashboard(f);
 }
