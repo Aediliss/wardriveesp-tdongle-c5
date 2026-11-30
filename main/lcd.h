@@ -45,11 +45,22 @@ typedef void (*lcd_fill_fn)(lcd_status_t *st);
 /// panel ID over SPI and keeps the bus when it is an ILI9341. Logs what it saw either way.
 bool lcd_probe_koko(bool stored);
 /// Marauder Mini v3 check: same pulled-up gate, then reads the ST7735's ID (3-wire on the bus's MOSI, then MISO). `stored`:
-/// the board was told it is a Mini, which stands in for an ID the panel can't give back (the gate still applies).
-bool lcd_probe_mini(bool stored);
+/// the board was told it is a Mini, which stands in for an ID the panel can't give back. `hand_picked`: the Mini was picked
+/// by hand, which also opens the gate on a build without the pull-ups (the Mini v3 MK).
+bool lcd_probe_mini(bool stored, bool hand_picked);   // hand_picked: open the bus even without its pull-ups
 /// Waveshare ESP32-C6-LCD-1.47 check (ESP32-C6): same pulled-up gate on its own pins, a hardware reset, then the
 /// ST7789's ID read on the bus's MOSI. `stored`: the board was told it is one (`board waveshare_c6_lcd147`).
 bool lcd_probe_waveshare(bool stored);
+// LilyGO T-Display C5 (identity already proven by its I2C gauge, or picked by hand): its 170x320 ST7789.
+bool lcd_probe_tdisplay_c5(void);
+// The T-Display C5's CST816 touch on the I2C bus its gauge probe kept open (an i2c_master_bus_handle_t): swipe pages,
+// tap to dismiss, hold for stealth. False when it doesn't answer.
+bool lcd_touch_start(void *i2c_bus);
+// The Koko V8's / AWOK Dual C5's XPT2046 resistive touch on the panel's bus (call after lcd_start). Same gestures.
+bool lcd_touch_start_spi(void);
+// Two buttons for the pages (active low, internal pull-ups): next (press = next page / end an alert, hold = dark) and
+// prev (-1 = none).
+bool lcd_buttons_start(int next_gpio, int prev_gpio);
 /// Waveshare ESP32-S3-Touch-LCD-3.5 check (ESP32-S3): only when its I2C bus (SDA 8 / SCL 7) reads pulled up, and only
 /// when the FT6336 touch chip, the AXP2101 power chip and the TCA9554 expander all answer with their own IDs. Never
 /// touches a screen pin unless they do. Keeps the I2C bus (touch, battery) and the panel when it is one.

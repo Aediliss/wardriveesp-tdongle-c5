@@ -19,8 +19,12 @@
 #include "esp_rom_sys.h"
 #include "esp_timer.h"
 #include "esp_efuse.h"
-#if CONFIG_IDF_TARGET_ESP32S3
+#include "esp_sleep.h"
+#include "soc/soc_caps.h"
+#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C5
 #include "driver/i2c_master.h"
+#endif
+#if CONFIG_IDF_TARGET_ESP32S3
 #include "esp_lcd_panel_io.h"
 #endif
 #include "lcd.h"
@@ -45,6 +49,8 @@ __attribute__((unused)) static const pins_t PINS_TDISPLAY = { -1, 9, 7, 26, 8, 2
 // ESP32-2432S028 "CYD": the panel on HSPI's own IO-MUX pins (MISO 12, MOSI 13, SCLK 14, CS 15), DC 2, reset tied to EN,
 // backlight 21. (Its touch chip and microSD slot sit on other pins, not this bus.)
 __attribute__((unused)) static const pins_t PINS_CYD = { 12, 13, 14, 15, 2, -1, -1, -1 };
+// LilyGO T-Display C5: write-only panel bus, SCLK 7 / MOSI 9, CS 26, DC 8, reset 23.
+__attribute__((unused)) static const pins_t PINS_TDC5 = { -1, 9, 7, 26, 8, 23, -1, -1 };
 static const pins_t *s_pins = &PINS_C5;
 #define PIN_MISO     (s_pins->miso)
 #define PIN_MOSI     (s_pins->mosi)
@@ -225,6 +231,9 @@ __attribute__((unused)) static const panel_t TDISPLAY = { "170x320 ST7789", "170
 // offset is 1 and the y offset 26. Backlight through a P-channel switch: on when GPIO 0 is low.
 __attribute__((unused)) static const panel_t TDONGLE = { "160x80 ST7735S", "160x80", 160, 80, 1, 26, 0, true, CLK_WRITE_HZ,
                               INIT_ST7735S_160, sizeof(INIT_ST7735S_160) / sizeof(INIT_ST7735S_160[0]) };
+// LilyGO T-Display C5: 1.9" 170x320 ST7789, centered at column 35 of the controller's 240; pin 25 powers the backlight.
+__attribute__((unused)) static const panel_t TDC5 = { "170x320 ST7789", "170x320", 170, 320, 35, 0, 25, false, 40000000,
+                              INIT_ST7789, sizeof(INIT_ST7789) / sizeof(INIT_ST7789[0]) };
 
 static const panel_t *s_panel;
 __attribute__((unused)) static bool s_cyd_invert;   // CONFIG_WARDRIVEESP_CYD_INVERT: inversion on after the setup
@@ -233,6 +242,7 @@ __attribute__((unused)) static bool is_ws147(void) { return s_panel == &WS147 ||
 static spi_device_handle_t s_dev;
 static bool s_bus;
 static bool s_sd_cs;                 // the microSD slot's chip select read pulled up when the bus opened
+static bool s_touch_cs;              // the XPT2046 touch select read pulled up when the bus opened (Koko V8, AWOK)
 static SemaphoreHandle_t s_bus_lock; // the panel and the microSD card take turns on the bus (sdrun.c)
 static uint16_t *s_strip;            // SH rows of pixels, byte-swapped for the wire
 static uint32_t s_hash[LCD_STRIPS];  // what each strip on the panel holds now
@@ -337,14 +347,23 @@ __attribute__((unused)) static bool pulled_up(int gpio) {
 
 // Only when one of the bus's chip selects already reads pulled up: never drive these pins on a board without them.
 // Opens the bus and holds every pulled-up select other than the panel's at its resting (deselected) level.
-__attribute__((unused)) static bool bus_open(const char *who, bool touch_too) {
+// `hand_picked`: the owner picked this board by hand (`board <id>`), or its chip and flash match the Mini v3 MK. Some builds of a board leave the pull-ups off (the
+// Marauder Mini v3 MK: panel CS 23 and SD CS 10 both float, bench 2026-11-24), so the pick is trusted and the bus opened
+// with the board's own panel and card selects.
+__attribute__((unused)) static bool bus_open(const char *who, bool touch_too, bool hand_picked) {
     bool cs = pulled_up(PIN_CS), tcs = touch_too && pulled_up(PIN_TOUCH_CS), sdcs = pulled_up(PIN_SD_CS);
     ESP_LOGI(TAG, "%s probe: pulled up CS %d=%d, touch CS %d=%d, SD CS %d=%d", who, PIN_CS, cs, PIN_TOUCH_CS, tcs,
              PIN_SD_CS, sdcs);
-    if (!cs && !tcs && !sdcs) return false;
+    if (!cs && !tcs && !sdcs) {
+        if (!hand_picked) return false;
+        ESP_LOGI(TAG, "%s: no pull-ups, picked by hand or a Mini v3 MK signature: opening the bus anyway", who);
+        cs = true;
+        sdcs = PIN_SD_CS >= 0;
+    }
     if (tcs) { gpio_set_direction(PIN_TOUCH_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_TOUCH_CS, 1); }
     if (sdcs) { gpio_set_direction(PIN_SD_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_SD_CS, 1); }
     s_sd_cs = sdcs;
+    s_touch_cs = tcs;
     if (sdcs) {
         // A microSD card that the last boot put in SPI mode (a warm reset never powers it down) can keep driving MISO
         // and garble the panel's ID read. Clocks with every select high make it let go of the line.
@@ -373,7 +392,7 @@ bool lcd_probe_koko(bool stored) {
     return false;
 #else
     if (s_bus) return s_panel == &KOKO;
-    if (!bus_open("koko lcd", true)) return false;
+    if (!bus_open("koko lcd", true, false)) return false;
     if (add_device(CLK_READ_HZ, false) != ESP_OK) { bus_release(); return false; }
     uint8_t id[4] = {0};
     read_reg(0xD3, id, 4, false);   // ID4: dummy, 00, 93, 41
@@ -400,13 +419,13 @@ bool lcd_probe_koko(bool stored) {
 #endif
 }
 
-bool lcd_probe_mini(bool stored) {
+bool lcd_probe_mini(bool stored, bool hand_picked) {
 #if !CONFIG_IDF_TARGET_ESP32C5
-    (void)stored;
+    (void)stored; (void)hand_picked;
     return false;
 #else
     if (s_bus) return s_panel == &MINI;
-    if (!bus_open("mini lcd", false)) return false;
+    if (!bus_open("mini lcd", false, hand_picked)) return false;
     // The ST7735 answers only on its one data line: 3-wire on the bus's MOSI. RDID1 (DAh) is one byte with no dummy
     // clock; RDDID (04h) is one dummy clock, then 24 bits. Some modules also bring it out on MISO (4-wire).
     uint8_t r[4] = {0};
@@ -491,7 +510,7 @@ bool lcd_probe_waveshare(bool stored) {
     n += snprintf(line + n, sizeof(line) - (size_t)n, " pkg=%lu", (unsigned long)pkg);
     ESP_LOGI(TAG, "waveshare lcd probe: pins%s", line);
     snprintf(s_probe_note, sizeof(s_probe_note), "waveshare pins%s", line);
-    if (!bus_open("waveshare lcd", false)) {
+    if (!bus_open("waveshare lcd", false, false)) {
         strlcat(s_probe_note, " gate closed", sizeof(s_probe_note));
         s_pins = &PINS_C5;
         return false;
@@ -675,6 +694,38 @@ void lcd_apa102_show(uint8_t r, uint8_t g, uint8_t b) {
 #endif
 }
 
+bool lcd_probe_tdisplay_c5(void) {
+#if !CONFIG_IDF_TARGET_ESP32C5
+    return false;
+#else
+    if (s_bus) return s_panel == &TDC5;
+    s_pins = &PINS_TDC5;
+    spi_bus_config_t bc = { .mosi_io_num = PIN_MOSI, .miso_io_num = -1, .sclk_io_num = PIN_SCLK,
+                            .quadwp_io_num = -1, .quadhd_io_num = -1, .max_transfer_sz = LCD_W * SH * 2 + 16 };
+    if (spi_bus_initialize(HOST, &bc, SPI_DMA_CH_AUTO) != ESP_OK) { s_pins = &PINS_C5; return false; }
+    s_bus = true;
+    gpio_set_direction(PIN_DC, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_DC, 1);
+    gpio_set_direction(PIN_RST, GPIO_MODE_OUTPUT);
+    gpio_set_level(PIN_RST, 1); esp_rom_delay_us(1000);
+    gpio_set_level(PIN_RST, 0); esp_rom_delay_us(10000);
+    gpio_set_level(PIN_RST, 1); vTaskDelay(pdMS_TO_TICKS(120));
+    // Logged only: the gauge already proved the board, the panel ID just helps a bench read.
+    if (add_device(CLK_READ_HZ / 2, true) == ESP_OK) {
+        uint8_t r[4] = {0};
+        read_reg(0xDA, r, 1, true);
+        uint8_t id1 = r[0];
+        read_reg(0x04, r, 4, true);
+        uint32_t raw = (uint32_t)r[0] << 24 | (uint32_t)r[1] << 16 | (uint32_t)r[2] << 8 | r[3];
+        ESP_LOGI(TAG, "t-display c5 lcd: RDID1 %02x, RDDID raw %08lx", id1, (unsigned long)raw);
+        snprintf(s_probe_note, sizeof(s_probe_note), "tdisplay_c5 id1=%02x rddid=%08lx", id1, (unsigned long)raw);
+    }
+    if (add_device(TDC5.hz, false) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
+    s_panel = &TDC5;
+    return true;
+#endif
+}
+
 // ── Waveshare ESP32-S3-Touch-LCD-3.5: I2C fingerprint, the panel through esp_lcd, touch and battery ──
 #if CONFIG_IDF_TARGET_ESP32S3
 #define WS35_SDA 8
@@ -712,22 +763,52 @@ static bool ws35_i2c_pulled_up(void) {
     return up;
 }
 
+#endif
+
 // ── touch: tap (dismiss an alert), swipe left / right (pages), hold (stealth on / off) ──
+// FT6336 (S3 3.5) and CST816 (T-Display C5) report the same way from register 0x02: points, X high / low, Y high / low.
+#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C5
 #define TOUCH_PAGES 3
+static i2c_master_dev_handle_t s_tp;
+#endif
+#if CONFIG_IDF_TARGET_ESP32S3 || CONFIG_IDF_TARGET_ESP32C5
+// One touch reading in screen pixels: 1 = pressed at x, y; 0 = not pressed; -1 = no reading this time.
+typedef int (*touch_read_fn)(int *x, int *y);
+static touch_read_fn s_tp_read;
+static bool s_tp_any_axis;   // resistive panels whose axes aren't mapped: a swipe either way flips the page
+static bool s_tp_awake;   // the CST816 answered once and was told to stay awake
+static int i2c_touch_read(int *x, int *y) {
+    uint8_t t[5], reg = 0x02;
+    if (i2c_master_transmit_receive(s_tp, &reg, 1, t, 5, 30) != ESP_OK) return -1;
+    if (!s_tp_awake) {
+        s_tp_awake = true;
+        const uint8_t no_sleep[2] = { 0xFE, 0x01 };   // CST816: no auto sleep from now on (FT6336 ignores it)
+#if CONFIG_IDF_TARGET_ESP32C5
+        (void)i2c_master_transmit(s_tp, no_sleep, 2, 30);
+#endif
+        ESP_LOGI(TAG, "touch: panel answered");
+    }
+    int n = t[0] & 0x0F;
+    if (n < 1 || n > 2) return 0;
+    *x = ((t[1] & 0x0F) << 8) | t[2];
+    *y = ((t[3] & 0x0F) << 8) | t[4];
+    return 1;
+}
 static void touch_task(void *arg) {
     (void)arg;
     bool down = false, held = false;
     int x0 = 0, y0 = 0, x = 0, y = 0;
-    uint32_t t0 = 0;
+    uint32_t t0 = 0, last_seen = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(25));
-        uint8_t t[5];
-        if (i2c_rd(s_ft, 0x02, t, 5) != ESP_OK) continue;
-        int n = t[0] & 0x0F;
+        int px = 0, py = 0, r = s_tp_read(&px, &py);
         uint32_t now = now_ms();
-        if (n >= 1 && n <= 2) {
-            x = ((t[1] & 0x0F) << 8) | t[2];
-            y = ((t[3] & 0x0F) << 8) | t[4];
+        if (r < 0 && down && now - last_seen > 150) r = 0;   // gone quiet mid-touch: the finger lifted
+        if (r < 0) continue;
+        if (r == 1) last_seen = now;
+        if (r == 1) {
+            x = px;
+            y = py;
             if (!down) { down = true; held = false; x0 = x; y0 = y; t0 = now; }
             int mx = x - x0, my = y - y0;
             if (!held && now - t0 >= 1200 && mx * mx + my * my < 30 * 30) {   // a long press, still held: stealth
@@ -743,6 +824,7 @@ static void touch_task(void *arg) {
         if (held || s_stealth) continue;   // dark: only a long press does anything
         int dx = x - x0, dy = y - y0, adx = dx < 0 ? -dx : dx, ady = dy < 0 ? -dy : dy;
         bool alerting = (int32_t)(s_alert_until - now) > 0;
+        if (s_tp_any_axis && ady > adx) { dx = dy; int t = adx; adx = ady; ady = t; }
         if (adx >= 60 && adx > 2 * ady) {   // a swipe: the next page leftward, the one before rightward
             if (!alerting) s_page = (uint8_t)((s_page + (dx < 0 ? 1 : TOUCH_PAGES - 1)) % TOUCH_PAGES);
         } else if (adx < 30 && ady < 30 && now - t0 < 800 && alerting) {   // a tap ends the alert
@@ -753,6 +835,146 @@ static void touch_task(void *arg) {
     }
 }
 #endif
+
+#if CONFIG_IDF_TARGET_ESP32C5
+#define CST816_ADDR 0x15
+#endif
+bool lcd_touch_start(void *i2c_bus) {
+#if !CONFIG_IDF_TARGET_ESP32C5
+    (void)i2c_bus;
+    return false;
+#else
+    if (!i2c_bus || s_tp || s_panel != &TDC5) return s_tp != NULL;
+    // The CST816 sleeps until a finger wakes it (LilyGO's own example uses no reset line), so it may not answer yet:
+    // polled from now on; the first answer keeps it awake (i2c_touch_read).
+    i2c_master_bus_handle_t bus = (i2c_master_bus_handle_t)i2c_bus;
+    i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = CST816_ADDR, .scl_speed_hz = 100000 };
+    if (i2c_master_bus_add_device(bus, &dc, &s_tp) != ESP_OK) { s_tp = NULL; return false; }
+    esp_log_level_set("i2c.master", ESP_LOG_NONE);   // a sleeping CST816 NACKs every poll until it is touched
+    ESP_LOGI(TAG, "t-display c5 touch: CST816 at 0x15, waits for the first touch");
+    s_tp_read = i2c_touch_read;
+    s_touch_ok = true;
+    if (xTaskCreate(touch_task, "wd_touch", 2560, NULL, 2, NULL) != pdPASS) { s_touch_ok = false; return false; }
+    return true;
+#endif
+}
+
+#if CONFIG_IDF_TARGET_ESP32C5
+// ── XPT2046 resistive touch (Koko Marauder V8, AWOK Dual C5): on the panel's SPI bus, its own select (9) ──
+static spi_device_handle_t s_xpt;
+static int xpt_cmd(uint8_t c) {
+    spi_transaction_t t = { .length = 24, .flags = SPI_TRANS_USE_TXDATA | SPI_TRANS_USE_RXDATA };
+    t.tx_data[0] = c;
+    if (spi_device_polling_transmit(s_xpt, &t) != ESP_OK) return -1;
+    return ((t.rx_data[1] << 8) | t.rx_data[2]) >> 3 & 0xFFF;
+}
+// Pressure first (Z1, Z2): untouched reads near zero. Then X and Y, averaged over three, scaled to screen pixels.
+static int xpt_read(int *x, int *y) {
+    lcd_bus_lock();
+    int z1 = xpt_cmd(0xB1), z2 = xpt_cmd(0xC1);
+    int sx = 0, sy = 0, ok = 1;
+    int z = (z1 < 0 || z2 < 0) ? -1 : 4095 + z1 - z2;
+    if (z > 350) {
+        for (int i = 0; i < 3; i++) {
+            int a = xpt_cmd(0xD1), b = xpt_cmd(0x91);
+            if (a < 0 || b < 0) { ok = 0; break; }
+            sx += a; sy += b;
+        }
+    }
+    (void)xpt_cmd(0xD0);   // power down between readings, pen interrupt on
+    lcd_bus_unlock();
+    if (z < 0 || !ok) return -1;
+    if (z <= 350) return 0;
+    *x = sx / 3 * s_panel->w / 4096;
+    *y = sy / 3 * s_panel->h / 4096;
+    return 1;
+}
+#endif
+
+// ── Buttons (T-Display C5: IO0 and BOOT 28, both to ground): the same pages without touch ──
+// Next: a press shows the next page (or ends an alert), a hold (1.2 s) goes dark / comes back. Prev: a press shows the
+// page before, a hold (2 s) powers the board off (deep sleep; a press on the same button wakes it, a fresh boot).
+static int s_btn_next = -1, s_btn_prev = -1;
+static void power_off(void) {
+    ESP_LOGI(TAG, "power off: deep sleep, the back button wakes the board");
+    s_stealth = true;   // the screen goes dark first
+    if (s_task) xTaskNotifyGive(s_task);
+    vTaskDelay(pdMS_TO_TICKS(300));
+    while (gpio_get_level(s_btn_prev) == 0) vTaskDelay(pdMS_TO_TICKS(20));   // released, or it would wake at once
+    vTaskDelay(pdMS_TO_TICKS(50));
+    if (s_panel && s_panel->bl >= 0) { gpio_reset_pin(s_panel->bl); gpio_set_direction(s_panel->bl, GPIO_MODE_OUTPUT); gpio_set_level(s_panel->bl, 0); }
+#if SOC_GPIO_SUPPORT_DEEPSLEEP_WAKEUP
+    esp_deep_sleep_enable_gpio_wakeup(1ULL << s_btn_prev, ESP_GPIO_WAKEUP_GPIO_LOW);
+#elif CONFIG_IDF_TARGET_ESP32
+    esp_sleep_enable_ext1_wakeup(1ULL << s_btn_prev, ESP_EXT1_WAKEUP_ALL_LOW);   // classic ESP32 (CYD): no ANY_LOW; one pin, same thing
+#else
+    esp_sleep_enable_ext1_wakeup(1ULL << s_btn_prev, ESP_EXT1_WAKEUP_ANY_LOW);
+#endif
+    esp_deep_sleep_start();
+}
+static void button_task(void *arg) {
+    (void)arg;
+    bool was_n = false, was_p = false, held = false, p_held = false;
+    uint32_t t0 = 0, tp = 0;
+    for (;;) {
+        vTaskDelay(pdMS_TO_TICKS(25));
+        uint32_t now = now_ms();
+        bool n = gpio_get_level(s_btn_next) == 0, p = s_btn_prev >= 0 && gpio_get_level(s_btn_prev) == 0;
+        if (n && !was_n) { t0 = now; held = false; }
+        if (n && !held && now - t0 >= 1200) {
+            held = true;
+            if (s_touch_fn) s_touch_fn(LCD_TOUCH_STEALTH);
+            else s_stealth = !s_stealth;
+            if (s_task) xTaskNotifyGive(s_task);
+        }
+        bool alerting = (int32_t)(s_alert_until - now) > 0;
+        if (!n && was_n && !held && !s_stealth && now - t0 >= 30) {   // a press, released before the hold
+            if (alerting) { if (s_touch_fn) s_touch_fn(LCD_TOUCH_DISMISS); else s_alert_until = now; }
+            else s_page = (uint8_t)((s_page + 1) % 3);
+            if (s_task) xTaskNotifyGive(s_task);
+        }
+        if (p && !was_p) { tp = now; p_held = false; }
+        if (p && !p_held && now - tp >= 2000) { p_held = true; power_off(); }
+        if (!p && was_p && !p_held && !s_stealth && !alerting && now - tp >= 30) {   // a press, released before the hold
+            s_page = (uint8_t)((s_page + 2) % 3);
+            if (s_task) xTaskNotifyGive(s_task);
+        }
+        was_n = n; was_p = p;
+    }
+}
+
+bool lcd_buttons_start(int next_gpio, int prev_gpio) {
+    if (next_gpio < 0 || s_btn_next >= 0) return false;
+    gpio_config_t io = { .pin_bit_mask = 1ULL << next_gpio | (prev_gpio >= 0 ? 1ULL << prev_gpio : 0), .mode = GPIO_MODE_INPUT,
+                         .pull_up_en = GPIO_PULLUP_ENABLE };
+    if (gpio_config(&io) != ESP_OK) return false;
+    s_btn_next = next_gpio; s_btn_prev = prev_gpio;
+    s_touch_ok = true;   // the pages and their dots show
+    return xTaskCreate(button_task, "wd_btn", 2560, NULL, 2, NULL) == pdPASS;
+}
+
+// The Koko V8's / AWOK's touch panel, when its select read pulled up as the bus opened. Called after lcd_start.
+bool lcd_touch_start_spi(void) {
+#if !CONFIG_IDF_TARGET_ESP32C5
+    return false;
+#else
+    if (s_xpt || s_tp_read || s_panel != &KOKO || !s_touch_cs || PIN_TOUCH_CS < 0) return s_xpt != NULL;
+    spi_device_interface_config_t dc = { .clock_speed_hz = 1000000, .mode = 0, .spics_io_num = PIN_TOUCH_CS, .queue_size = 1 };
+    if (spi_bus_add_device(HOST, &dc, &s_xpt) != ESP_OK) { s_xpt = NULL; return false; }
+    // An untouched XPT2046 reads (almost) no pressure; a select with nothing behind it reads all ones or all zeros.
+    lcd_bus_lock();
+    int z1 = xpt_cmd(0xB1), x = xpt_cmd(0xD1);
+    (void)xpt_cmd(0xD0);
+    lcd_bus_unlock();
+    ESP_LOGI(TAG, "xpt2046 touch: z1 %d x %d", z1, x);
+    if (z1 < 0 || z1 >= 4000 || x >= 4095) { spi_bus_remove_device(s_xpt); s_xpt = NULL; return false; }
+    s_tp_read = xpt_read;
+    s_tp_any_axis = true;
+    s_touch_ok = true;
+    if (xTaskCreate(touch_task, "wd_touch", 2560, NULL, 2, NULL) != pdPASS) { s_touch_ok = false; return false; }
+    return true;
+#endif
+}
 
 bool lcd_probe_ws35(void) {
 #if !CONFIG_IDF_TARGET_ESP32S3
@@ -811,6 +1033,8 @@ bool lcd_probe_ws35(void) {
         return false;
     }
     s_panel = &WS35;
+    s_tp = s_ft;
+    s_tp_read = i2c_touch_read;
     s_touch_ok = s_ft != NULL;
     if (s_touch_ok) xTaskCreate(touch_task, "wd_touch", 2560, NULL, 2, NULL);
     return true;

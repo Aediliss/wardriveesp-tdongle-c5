@@ -83,7 +83,7 @@
 
 static const char *TAG = "WardriveESP";
 
-#define FW_VERSION     "1.7.11"
+#define FW_VERSION     "1.7.12"
 // Shown by `info` and the boot log only. Never part of FW_VERSION: the apps compare versions number by number, so
 // "1.6.6-dev" would read as 1.6.0 and get offered the published firmware as an "update".
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
@@ -1799,7 +1799,7 @@ static esp_err_t csi_wifi_restart(bool csi, bool tx_ht) {
     }
     s_wifi_restarting = false;
     ESP_LOGI(TAG, "csi: Wi-Fi restarted (csi %d, tx %d): %s, heap %lu", csi, tx_ht, esp_err_to_name(err),
-             (unsigned long)esp_get_free_heap_size());
+             (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
     return err;
 }
 
@@ -2620,7 +2620,7 @@ static const char *reset_reason_name(esp_reset_reason_t r) {
 typedef enum { BOARD_NONE = 0, BOARD_CRUMB, BOARD_GHOSTBOARD, BOARD_POLTERGEIST,
                BOARD_BISCUIT_PRO, BOARD_BISCUIT_ULTRA, BOARD_BISCUIT_DUAL, BOARD_KOKO_V8,
                BOARD_MINI_V3, BOARD_AWOK_DUAL_C5, BOARD_WS_C6_LCD147,
-               BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35, BOARD_TDONGLE_C5,
+               BOARD_WS_C5_LCD147, BOARD_WS_S3_TOUCH35, BOARD_LILYGO_TDISPLAY_C5, BOARD_TDONGLE_C5,
                BOARD_TDISPLAY_C5, BOARD_CYD } board_t;
 typedef struct { const char *id, *name; int led_gpio, pixels; } board_def_t;
 static const board_def_t BOARDS[] = {
@@ -2647,6 +2647,8 @@ static const board_def_t BOARDS[] = {
     [BOARD_WS_C5_LCD147]  = { "waveshare_c5_lcd147", "Waveshare ESP32-C5-LCD-1.47", 8, 1 },
     // ESP32-S3: told apart by its I2C chips (touch, AXP2101, TCA9554; lcd_probe_ws35). 320x480 touch screen, no LED.
     [BOARD_WS_S3_TOUCH35] = { "waveshare_s3_touch_lcd35", "Waveshare ESP32-S3-Touch-LCD-3.5", -1, 0 },
+    // LilyGO T-Display C5: ESP32-C5, 1.9" 170x320 ST7789, AXP2602 gauge + CST816 touch on I2C 2 / 3, no LED ring
+    [BOARD_LILYGO_TDISPLAY_C5] = { "lilygo_tdisplay_c5", "LilyGO T-Display C5", -1, 0 },
     // T-Dongle C5 builds only (CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5): one APA102 (two-wire, CI 4 / DI 5), driven by
     // lcd_apa102_show rather than the RMT, so no single LED GPIO here.
     [BOARD_TDONGLE_C5]    = { "tdongle_c5", "LilyGO T-Dongle C5", -1, 1 },
@@ -3168,9 +3170,24 @@ static bool gauge_read(uint8_t reg, uint16_t *out) {
 }
 
 static bool s_gauge_axp;   // the T-Display C5's AXP2602 (I2C 0x62 on SDA 2 / SCL 3), not a MAX17048
+#if CONFIG_IDF_TARGET_ESP32C5
+static i2c_master_dev_handle_t s_axp;   // the T-Display C5's AXP2602 fuel gauge (its bus stays open on 2 / 3)
+static i2c_master_bus_handle_t s_tdc5_bus;   // that bus: the gauge and the CST816 touch panel
+/// AXP2602: VBAT 0x04-0x05 (mV, 14 bits), SOC 0x08 (whole percent). Bench 2026-11-23: 0x1056 = 4182 mV, 0x64 = 100 %.
+static bool axp2602_read(void) {
+    uint8_t reg = 0x04, v[5];
+    if (!s_axp || i2c_master_transmit_receive(s_axp, &reg, 1, v, sizeof(v), 50) != ESP_OK) return false;
+    s_batt_mv = ((v[0] & 0x3F) << 8) | v[1];
+    s_batt_pct = v[4] > 100 ? 100 : v[4];
+    return true;
+}
+#endif
 
 static void battery_read(void) {
     uint16_t soc, vcell;
+#if CONFIG_IDF_TARGET_ESP32C5
+    if (s_axp) { (void)axp2602_read(); return; }
+#endif
     if (!s_gauge_i2c) return;
     if (s_gauge_axp) {   // AXP2602: state of charge in 0x08 (percent), battery voltage in 0x04-05 (14 bits, mV)
         if (gauge_read(0x08, &soc)) s_batt_pct = (soc >> 8) > 100 ? 100 : (soc >> 8);
@@ -3221,6 +3238,40 @@ static void i2c_pair_scan(int sda, int scl) {
     gpio_reset_pin(scl);
 }
 #endif
+
+#define TDC5_SDA 2
+#define TDC5_SCL 3
+#define AXP2602_ADDR 0x62
+/// The LilyGO T-Display C5: I2C 2 / 3 pulled up and its AXP2602 fuel gauge answering at 0x62. Input-only sense first,
+/// so nothing is clocked on a board without that bus; the bus is closed again either way.
+__attribute__((unused)) static bool tdisplay_c5_probe(void) {
+    if (!i2c_pulled_up(TDC5_SDA, TDC5_SCL)) return false;
+    i2c_master_bus_handle_t bus = NULL;
+    i2c_master_bus_config_t bc = { .i2c_port = -1, .sda_io_num = TDC5_SDA, .scl_io_num = TDC5_SCL,
+                                   .clk_source = I2C_CLK_SRC_DEFAULT, .glitch_ignore_cnt = 7 };
+    if (i2c_new_master_bus(&bc, &bus) != ESP_OK) return false;
+    i2c_master_bus_handle_t keep = s_i2c_bus;
+    s_i2c_bus = bus;
+    i2c_scan_log(TDC5_SDA, TDC5_SCL);
+    s_i2c_bus = keep;
+    bool ok = i2c_master_probe(bus, AXP2602_ADDR, 50) == ESP_OK;
+    if (ok) {
+        // Kept open for the battery level (battery_read) and the touch panel (lcd_touch_start).
+        s_tdc5_bus = bus;
+        i2c_device_config_t dc = { .dev_addr_length = I2C_ADDR_BIT_LEN_7, .device_address = AXP2602_ADDR, .scl_speed_hz = 100000 };
+        if (i2c_master_bus_add_device(bus, &dc, &s_axp) == ESP_OK && axp2602_read()) {
+            s_has_batt = true;
+            ESP_LOGI(TAG, "battery gauge AXP2602: %d%%, %d mV", s_batt_pct, s_batt_mv);
+        }
+        ESP_LOGI(TAG, "T-Display C5 probe: AXP2602 answered");
+        return true;
+    }
+    i2c_del_master_bus(bus);
+    gpio_reset_pin(TDC5_SDA);
+    gpio_reset_pin(TDC5_SCL);
+    ESP_LOGI(TAG, "T-Display C5 probe: AXP2602 not found");
+    return false;
+}
 
 /// True when the battery gauge answers; it stays open for battery_read.
 static bool crumb_gauge_probe(void) {
@@ -3307,6 +3358,10 @@ static bool board_pin_busy(int gpio) {
     if (s_board == BOARD_WS_C5_LCD147) {   // screen + microSD bus, backlight, LED
         static const int8_t WS5[] = { 4, 5, 6, 7, 8, 10, 23, 24, 26 };
         for (size_t i = 0; i < sizeof(WS5); i++) if (WS5[i] == gpio) return true;
+    }
+    if (s_board == BOARD_LILYGO_TDISPLAY_C5) {   // screen, I2C (gauge, touch), touch reset / int, backlight power
+        static const int8_t TD5[] = { 0, 2, 3, 7, 8, 9, 10, 23, 24, 25, 26, 27, 28 };
+        for (size_t i = 0; i < sizeof(TD5); i++) if (TD5[i] == gpio) return true;
     }
     if (s_board == BOARD_CYD) {   // BOOT, DC, RGB LED, panel bus/CS, backlight, touch, speaker, light sensor
         static const int8_t CY[] = { 0, 2, 4, 12, 13, 14, 15, 16, 17, 21, 25, 26, 32, 33, 34, 36, 39 };
@@ -3406,7 +3461,8 @@ static bool stored_board_is(const char *id) {
 // says which one). BOARD_NONE = Auto.
 static const board_t PICKABLE[] = {
 #if CONFIG_IDF_TARGET_ESP32C5
-    BOARD_KOKO_V8, BOARD_MINI_V3, BOARD_AWOK_DUAL_C5, BOARD_WS_C5_LCD147, BOARD_CRUMB, BOARD_POLTERGEIST,
+    BOARD_KOKO_V8, BOARD_MINI_V3, BOARD_AWOK_DUAL_C5, BOARD_WS_C5_LCD147, BOARD_LILYGO_TDISPLAY_C5, BOARD_CRUMB,
+    BOARD_POLTERGEIST,
 #elif CONFIG_IDF_TARGET_ESP32C6
     BOARD_GHOSTBOARD, BOARD_WS_C6_LCD147,
 #elif CONFIG_IDF_TARGET_ESP32S3
@@ -3446,6 +3502,7 @@ static bool s_has_lcd;   // an ILI9341 answered on the Koko V8's bus (Koko V8 wi
 static bool s_has_mini;  // the Mini v3's ST7735 answered (or the board was told it is one)
 #if CONFIG_IDF_TARGET_ESP32C5
 static bool s_has_ws5;   // the Waveshare ESP32-C5-LCD-1.47's pins (or the board was told it is one)
+static bool s_has_tdc5;  // the LilyGO T-Display C5's gauge answered on I2C 2 / 3 (or the board was told it is one)
 #endif
 static uint32_t flash_physical_mb(void) {
     uint32_t sz = 0;
@@ -3500,6 +3557,7 @@ static board_t board_detect(void) {
     if (s_has_mini) return BOARD_MINI_V3;
     if (s_has_lcd) return BOARD_AWOK_DUAL_C5;
     if (s_has_ws5) return BOARD_WS_C5_LCD147;
+    if (s_has_tdc5) return BOARD_LILYGO_TDISPLAY_C5;
     if (s_has_disp && flash_physical_mb() == 16) return BOARD_POLTERGEIST;   // SSD1306 on 0/1, 16 MB, no gauge on 5/4
 #endif
     return BOARD_NONE;
@@ -3656,7 +3714,8 @@ static void board_caps_set(const board_def_t *b) {
         // hardware (no firmware updates). It says board=generic, which every app counts as ours, and its real id as
         // model= (read only when board= is missing). board_name= still names it.
         bool newer = b == &BOARDS[BOARD_WS_C6_LCD147] || b == &BOARDS[BOARD_WS_C5_LCD147] ||
-                     b == &BOARDS[BOARD_WS_S3_TOUCH35] || b == &BOARDS[BOARD_TDONGLE_C5] ||
+                     b == &BOARDS[BOARD_WS_S3_TOUCH35] || b == &BOARDS[BOARD_LILYGO_TDISPLAY_C5] ||
+                     b == &BOARDS[BOARD_TDONGLE_C5] ||
                      b == &BOARDS[BOARD_TDISPLAY_C5] || b == &BOARDS[BOARD_CYD];
         int n = newer ? snprintf(caps, sizeof(caps), "board=generic model=%s board_name=", b->id)
                       : snprintf(caps, sizeof(caps), "board=%s board_name=", b->id);
@@ -3713,8 +3772,9 @@ static void board_init(void) {
         ESP_LOGI(TAG, "board picked by hand: %s", BOARDS[picked].name);
 #if CONFIG_IDF_TARGET_ESP32C5
         if (picked == BOARD_KOKO_V8 || picked == BOARD_AWOK_DUAL_C5) s_has_lcd = lcd_probe_koko(true);
-        else if (picked == BOARD_MINI_V3) s_has_mini = lcd_probe_mini(true);
+        else if (picked == BOARD_MINI_V3) s_has_mini = lcd_probe_mini(true, true);
         else if (picked == BOARD_WS_C5_LCD147) s_has_ws5 = lcd_probe_waveshare(true);
+        else if (picked == BOARD_LILYGO_TDISPLAY_C5) { (void)tdisplay_c5_probe(); s_has_tdc5 = lcd_probe_tdisplay_c5(); }
         else if (picked == BOARD_POLTERGEIST) s_has_disp = display_probe(POLT_SDA, POLT_SCL);
 #endif
 #if CONFIG_IDF_TARGET_ESP32C6
@@ -3726,17 +3786,27 @@ static void board_init(void) {
 #endif
     } else {
 #if CONFIG_IDF_TARGET_ESP32C5
+    // The T-Display C5 first: the other screen probes would drive its pins (its panel reset sits on 23, the bus the
+    // Koko / Mini / AWOK probes open). Its own check only listens until the gauge answers.
+    s_has_tdc5 = !s_gauge_i2c && tdisplay_c5_probe() && lcd_probe_tdisplay_c5();
+    if (!s_has_tdc5) {
     s_has_disp = !s_gauge_i2c && display_probe(POLT_SDA, POLT_SCL);
     s_has_lcd = s_gauge_i2c && lcd_probe_koko(false);
-    s_has_mini = !s_gauge_i2c && !s_has_disp && lcd_probe_mini(stored_board_is("marauder_mini_v3"));
+    s_has_mini = !s_gauge_i2c && !s_has_disp && lcd_probe_mini(stored_board_is("marauder_mini_v3"), false);
     // No gauge, no Mini: an ILI9341 that answers its ID read on the same pulled-up bus (AWOK Dual C5's screen chip).
     if (!s_gauge_i2c && !s_has_disp && !s_has_mini) s_has_lcd = lcd_probe_koko(false);
     // Nothing else claimed the board: the Waveshare C5 1.47 (its own pin signature, see lcd_probe_waveshare).
     if (!s_gauge_i2c && !s_has_disp && !s_has_mini && !s_has_lcd)
         s_has_ws5 = lcd_probe_waveshare(stored_board_is("waveshare_c5_lcd147"));
+    // Still nothing, on a C5HR8 (8 MB PSRAM in the chip) with 16 MB of flash: the Marauder Mini v3 MK, whose panel and
+    // card selects have no pull-ups, so the gated Mini probe above passed it by. Its ST7735 must answer its ID read.
+    if (!s_gauge_i2c && !s_has_disp && !s_has_mini && !s_has_lcd && !s_has_ws5 && !s_has_tdc5 &&
+        heap_caps_get_total_size(MALLOC_CAP_SPIRAM) > 0 && flash_physical_mb() == 16)
+        s_has_mini = lcd_probe_mini(false, true);
 #if CONFIG_WARDRIVEESP_BENCH_TOOLS
     if (!s_has_disp) i2c_pair_scan(0, 1);
 #endif
+    }
 #endif
 #if CONFIG_IDF_TARGET_ESP32C6
     // Input-only Ghost Board check first: the Waveshare probe drives its bus pins, so never on a Ghost Board.
@@ -3810,8 +3880,21 @@ static void board_init(void) {
     if (s_board == BOARD_POLTERGEIST) display_start(b->name, FW_VERSION, display_fill);
     // Waveshare C5 1.47: the screen only, its card slot unused like the C6 one's (no GPS, so no offline runs).
     if (s_board == BOARD_WS_C5_LCD147) lcd_start(b->name, FW_VERSION, lcd_fill);
+    if (s_board == BOARD_LILYGO_TDISPLAY_C5) {   // the screen and its touch panel; no card slot, no LED ring
+        lcd_start(b->name, FW_VERSION, lcd_fill);
+        if (lcd_touch_start(s_tdc5_bus)) lcd_set_touch_handler(on_touch);   // touch variant: wakes on the first touch
+        // Right button (BOOT 28) = next page / hold for dark, left (IO0) = back. Bench 2026-11-23.
+        if (lcd_buttons_start(28, 0)) lcd_set_touch_handler(on_touch);
+        nvs_handle_t h;
+        uint8_t v;
+        if (nvs_open("iosesp", NVS_READONLY, &h) == ESP_OK) {
+            if (nvs_get_u8(h, "ledstealth", &v) == ESP_OK) { s_led_stealth = v != 0; lcd_set_stealth(s_led_stealth); }
+            nvs_close(h);
+        }
+    }
     if (s_board == BOARD_KOKO_V8 || s_board == BOARD_MINI_V3 || s_board == BOARD_AWOK_DUAL_C5) {
         lcd_start(b->name, FW_VERSION, lcd_fill);
+        if (s_board != BOARD_MINI_V3 && lcd_touch_start_spi()) lcd_set_touch_handler(on_touch);
         sdrun_init(b->id, b->name, FW_VERSION);   // the card mounts in the background (the slot on the screen's bus)
         nvs_handle_t h;   // no ring to load it: the screen takes the saved stealth setting itself
         uint8_t v;
@@ -3936,9 +4019,13 @@ static void cmd_info(void) {
     send_line("Wi-Fi MAC %02x:%02x:%02x:%02x:%02x:%02x", mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
     send_line("uptime %luh %02lum %02lus  ·  last reset: %s", up / 3600, (up / 60) % 60, up % 60,
               reset_reason_name(esp_reset_reason()));
-    send_line("memory %lu KB free (low %lu KB)  ·  flash %lu MB",
-              (unsigned long)(esp_get_free_heap_size() / 1024),
-              (unsigned long)(esp_get_minimum_free_heap_size() / 1024),
+    // Internal RAM is what tasks, DMA and the radios live on; PSRAM (the C5HR8 on a Mini v3 MK) only takes big buffers.
+    const size_t psram = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
+    char ps[40] = "";
+    if (psram) snprintf(ps, sizeof(ps), "  ·  PSRAM %lu KB free", (unsigned long)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
+    send_line("memory %lu KB free (low %lu KB)%s  ·  flash %lu MB",
+              (unsigned long)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
+              (unsigned long)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024), ps,
               (unsigned long)(flash / (1024 * 1024)));
     send_line("slot %s  ·  %s  ·  %u channels", run ? run->label : "?",
               s_has_5g ? "2.4 + 5 GHz" : "2.4 GHz", (unsigned)s_supported_n);
@@ -4527,7 +4614,7 @@ static bool sd_z_init(void) {
     memset(&s_st.zs, 0, sizeof(s_st.zs));
     s_st.cur = malloc(256); s_st.held = malloc(256);
     if (!s_st.cur || !s_st.held) { free(s_st.cur); free(s_st.held); s_st.cur = s_st.held = NULL; return false; }
-    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_8BIT);
+    size_t big = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     for (int w = big >= 12288 ? 11 : 10; w >= 9; w--)
         if (deflateInit2(&s_st.zs, 3, Z_DEFLATED, -w, 1, Z_DEFAULT_STRATEGY) == Z_OK) {
             s_st.z = true; s_st.cur_n = 0; s_st.has_held = false;
@@ -4664,7 +4751,7 @@ static void sd_command(const char *arg, uint8_t sink, bool session) {
                  "remounts=%lu sweeps=%lu clock=%d heap=%lu heap_min=%lu", (unsigned long)total_mb, (unsigned long)free_mb,
                  sdrun_active() ? "open" : f[0] ? "closed" : "none", f[0] ? f : "-", (unsigned long)sdrun_rows(),
                  (unsigned long)sdrun_dropped(), (unsigned long)sdrun_remounts(), (unsigned long)s_sweeps, s_clock_set ? 1 : 0,
-                 (unsigned long)esp_get_free_heap_size(), (unsigned long)esp_get_minimum_free_heap_size());
+                 (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL));
         return;
     }
     if (!strcmp(arg, "test")) {
@@ -5661,7 +5748,7 @@ static void bt_power_task(void *arg) {
             s_conn_handle = BLE_HS_CONN_HANDLE_NONE;
             s_notify_enabled = false;
             ESP_LOGI(TAG, "Bluetooth off: a USB host has the board (controller %d, heap %lu)",
-                     (int)esp_bt_controller_get_status(), (unsigned long)esp_get_free_heap_size());
+                     (int)esp_bt_controller_get_status(), (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
         } else {
             if (sdrun_mounted()) {   // an offline run is about to share the heap with Bluetooth: capture's queue goes first
                 for (int t = 0; s_cap_task && t < 50; t++) vTaskDelay(pdMS_TO_TICKS(20));   // capture still draining
@@ -5672,7 +5759,7 @@ static void bt_power_task(void *arg) {
             esp_err_t err = ble_stack_init();
             if (err != ESP_OK) { ESP_LOGE(TAG, "Bluetooth didn't come back: %s", esp_err_to_name(err)); continue; }
             nimble_port_freertos_init(ble_host_task);
-            ESP_LOGI(TAG, "Bluetooth on (heap %lu)", (unsigned long)esp_get_free_heap_size());
+            ESP_LOGI(TAG, "Bluetooth on (heap %lu)", (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL));
         }
     }
 }
@@ -5735,7 +5822,7 @@ static void health_task(void *arg) {
     for (;;) {
         ble_cmds_for(1000);
         heap_check("health 1 s");
-        s_heap_min_seen = esp_get_minimum_free_heap_size();
+        s_heap_min_seen = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL);
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
         if ((s_has_batt || s_board == BOARD_WS_S3_TOUCH35) && now - last_batt >= 30000) { last_batt = now; battery_read(); }   // the I2C gauge only (the S3 3.5: a battery can be plugged in later)
 #if COPROC
@@ -5770,7 +5857,7 @@ static void health_task(void *arg) {
 #endif
         if (want != ROLE_WIFI && !linked_now) s_role_retry = want = ROLE_WIFI;
         if (want != ROLE_WIFI && s_role == ROLE_WIFI && now - role_tried >= 15000 &&
-            heap_caps_get_largest_free_block(MALLOC_CAP_8BIT) >= need) {
+            heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= need) {
             role_tried = now;
             ESP_LOGI(TAG, "trying %s again", role_name(want));
             xSemaphoreTake(s_cmd_lock, portMAX_DELAY);
@@ -5823,9 +5910,9 @@ static void health_task(void *arg) {
         if (csi >= 0) snprintf(batt + strlen(batt), sizeof(batt) - strlen(batt), " stack_csi=%ld", csi);   // CSI role only
         send_line("WD:HEALTH up=%lu heap=%lu heap_min=%lu largest=%lu stack_scan=%ld stack_bt=%ld stack_cap=%ld "
                   "stack_gps=%ld stack_usb=%ld stack_health=%ld low_stack=%s mtu=%u last=%s txdrop=%lu%s",
-                  (unsigned long)(now / 1000), (unsigned long)esp_get_free_heap_size(),
+                  (unsigned long)(now / 1000), (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
                   (unsigned long)s_heap_min_seen,
-                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT), scan, bt, cap, gps, usb, self, low,
+                  (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT), scan, bt, cap, gps, usb, self, low,
                   (unsigned)(s_bt_up && s_conn_handle != BLE_HS_CONN_HANDLE_NONE ? ble_att_mtu(s_conn_handle) : 0),
                   crumb_name(s_crumb), (unsigned long)s_tx_dropped, batt);
     }

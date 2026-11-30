@@ -414,9 +414,9 @@ static void writer_task(void *arg) {
         if (s_fd >= 0 && now - s_last_log >= LOG_MS) {
             s_last_log = now;
             ESP_LOGI(TAG, "sd: %s rows=%lu dropped=%lu heap=%lu heap_min=%lu largest=%lu", s_file, (unsigned long)s_rows,
-                     (unsigned long)s_dropped, (unsigned long)esp_get_free_heap_size(),
-                     (unsigned long)esp_get_minimum_free_heap_size(),
-                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_8BIT));
+                     (unsigned long)s_dropped, (unsigned long)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned long)heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+                     (unsigned long)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT));
         }
     }
 }
