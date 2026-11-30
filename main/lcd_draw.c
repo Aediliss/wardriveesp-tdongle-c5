@@ -263,10 +263,8 @@ static void status_pill(const lcd_frame_t *f) {
                        st->sd_wait_gps ? "NO GPS FIX" : st->no_slot ? "SCANNING" : "NOT SAVING";   // no phone and no card: nothing is kept
     char h[sizeof(st->holder) + 3] = "";
     if (linked && st->holder[0]) {
-        // The holder's name beside the link: "BLUETOOTH" gives way to "BT" when the whole name won't fit beside it,
-        // a long name is cut back to whole words, and a name that would show only a few letters is left off.
-        int room_full = clock_x - 8 - (38 + text_w(&font_mid, what, 1) + 7);
-        if (st->ble && text_w(&font_mid, st->holder, 0) > room_full) what = "BT";
+        // The holder's name beside the link: a long name is cut back to whole words, and a name that would show only
+        // a few letters is left off. The link stays PHONE (upstream's "BT" swap would read as a Bluetooth scan again).
         int room = clock_x - 8 - (38 + text_w(&font_mid, what, 1) + 7);
         strlcpy(h, st->holder, sizeof(h));
         if (text_w(&font_mid, h, 0) > room) {
