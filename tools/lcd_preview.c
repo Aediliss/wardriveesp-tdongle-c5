@@ -16,7 +16,8 @@ static void save1(const char *dir, const char *name, const lcd_frame_t *f) {
     fprintf(o, "P6\n%d %d\n255\n", f->w, f->h);
     for (int y0 = 0; y0 < f->h; y0 += LCD_SH) {
         lcd_draw_strip(strip, y0, f);
-        for (int i = 0; i < f->w * LCD_SH; i++) {
+        int rows = f->h - y0 < LCD_SH ? f->h - y0 : LCD_SH;   // 170 rows: the last strip is two
+        for (int i = 0; i < f->w * rows; i++) {
             uint16_t c = (uint16_t)((strip[i] >> 8) | (strip[i] << 8));
             unsigned char px[3] = { (unsigned char)((c >> 11) * 255 / 31), (unsigned char)(((c >> 5) & 63) * 255 / 63),
                                     (unsigned char)((c & 31) * 255 / 31) };
@@ -34,6 +35,7 @@ static void save(const char *dir, const char *name, lcd_frame_t *f) {
     f->w = 128; f->h = 128; save1(dir, name, f);
     f->w = 160; f->h = 80; save1(dir, name, f);   // T-Dongle C5
     f->w = 170; f->h = 320; save1(dir, name, f);  // T-Display C5
+    f->w = 320; f->h = 170; save1(dir, name, f);  // T-Display C5 on its side (lcd rotate landscape)
     f->w = 320; f->h = 480; f->touch = true; save1(dir, name, f);   // the S3 3.5 has touch
     f->touch = false;
 }
@@ -47,6 +49,7 @@ static void save_pages(const char *dir, const char *name, lcd_frame_t *f) {
     for (int p = 0; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-koko-page%d", name, p); save1(dir, n, f); }
     f->w = 170; f->h = 320;   // the T-Display C5: the narrow panel with touch
     for (int p = 0; p <= 2; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-td5-page%d", name, p); save1(dir, n, f); }
+    f->w = 320; f->h = 170; f->page = 1; snprintf(n, sizeof(n), "%s-page1", name); save1(dir, n, f); f->page = 0;
     f->w = 160; f->h = 80;   // T-Dongle C5: the details page a button press away
     for (int p = 1; p <= 1; p++) { f->page = (uint8_t)p; snprintf(n, sizeof(n), "%s-page%d", name, p); save1(dir, n, f); }
     f->page = 0; f->touch = false;

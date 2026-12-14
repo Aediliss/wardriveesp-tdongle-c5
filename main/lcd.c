@@ -227,6 +227,12 @@ __attribute__((unused)) static const panel_t CYD = { "240x320 ILI9341", "240x320
 // The 170 columns sit 35 in from the controller's edge (LilyGO: esp_lcd_panel_set_gap 35). Backlight on when high.
 __attribute__((unused)) static const panel_t TDISPLAY = { "170x320 ST7789", "170x320", 170, 320, 35, 0, 25, false, 40000000,
                               INIT_ST7789_TD, sizeof(INIT_ST7789_TD) / sizeof(INIT_ST7789_TD[0]) };
+// The same panel turned on its side (MADCTL MV): 320 columns, its 170 rows 35 in from the controller's 240.
+__attribute__((unused)) static const panel_t TDISPLAY_WIDE = { "320x170 ST7789", "320x170", 320, 170, 0, 35, 25, false, 40000000,
+                              INIT_ST7789_TD, sizeof(INIT_ST7789_TD) / sizeof(INIT_ST7789_TD[0]) };
+// T-Display rotations, a quarter turn each: portrait, landscape, portrait upside down, landscape the other way. BGR.
+__attribute__((unused)) static const uint8_t TDISPLAY_MADCTL[4] = { 0x08, 0x68, 0xC8, 0xA8 };
+static volatile int8_t s_rot = -1, s_rot_want = -1;   // -1: this board has no rotation
 // Landscape: the panel's 80 columns sit 26 in from the controller's edge and its 160 rows 1 in, so with MV the x
 // offset is 1 and the y offset 26. Backlight through a P-channel switch: on when GPIO 0 is low.
 __attribute__((unused)) static const panel_t TDONGLE = { "160x80 ST7735S", "160x80", 160, 80, 1, 26, 0, true, CLK_WRITE_HZ,
@@ -596,11 +602,14 @@ bool lcd_probe_tdisplay(void) {
 #if !CONFIG_IDF_TARGET_ESP32C5 || !CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
     return false;
 #else
-    if (s_bus) return s_panel == &TDISPLAY;
+    if (s_bus) return s_panel == &TDISPLAY || s_panel == &TDISPLAY_WIDE;
     s_pins = &PINS_TDISPLAY;
+    int rot = s_rot_want >= 0 ? s_rot_want : 0;   // lcd_set_rotation before the probe: the saved setting
 #if CONFIG_WARDRIVEESP_TDISPLAY_FLIP
-    INIT_ST7789_TD[TDISPLAY_MADCTL_I].p[0] = 0xC8;   // MX + MY: the other way up
+    rot = (rot + 2) & 3;   // built upside down: every rotation turned a half turn
 #endif
+    INIT_ST7789_TD[TDISPLAY_MADCTL_I].p[0] = TDISPLAY_MADCTL[rot];
+    s_rot = s_rot_want = (int8_t)rot;
     gpio_set_direction(PIN_CS, GPIO_MODE_OUTPUT); gpio_set_level(PIN_CS, 1);
     gpio_set_direction(TDISPLAY.bl, GPIO_MODE_OUTPUT); gpio_set_level(TDISPLAY.bl, 0);   // dark until lcd_start
     gpio_set_direction(PIN_RST, GPIO_MODE_OUTPUT);
@@ -616,8 +625,8 @@ bool lcd_probe_tdisplay(void) {
     gpio_set_level(PIN_DC, 1);
     if (add_device(TDISPLAY.hz, false) != ESP_OK) { bus_release(); s_pins = &PINS_C5; return false; }
     snprintf(s_probe_note, sizeof(s_probe_note), "tdisplay build");
-    ESP_LOGI(TAG, "tdisplay: bus up");
-    s_panel = &TDISPLAY;
+    ESP_LOGI(TAG, "tdisplay: bus up, rotation %d", rot);
+    s_panel = rot & 1 ? &TDISPLAY_WIDE : &TDISPLAY;
     return true;
 #endif
 }
@@ -1111,16 +1120,16 @@ static void render(const lcd_frame_t *f, bool lock) {
     if (s_io) { render_io(f); return; }   // no card on its bus: nothing to share it with
 #endif
     int w = s_panel->w;
-    for (int k = 0; k < s_panel->h / SH; k++) {
-        int y0 = k * SH;
+    for (int k = 0; k < (s_panel->h + SH - 1) / SH; k++) {   // the last strip may be short (170 rows: 21 x 8, then 2)
+        int y0 = k * SH, rows = s_panel->h - y0 < SH ? s_panel->h - y0 : SH;
         lcd_draw_strip(s_strip, y0, f);
         uint32_t h = 2166136261u;
         const uint32_t *px = (const uint32_t *)s_strip;
-        for (int i = 0; i < w * SH / 2; i++) h = (h ^ px[i]) * 16777619u;
+        for (int i = 0; i < w * rows / 2; i++) h = (h ^ px[i]) * 16777619u;
         if (h == s_hash[k]) continue;
         if (lock) lcd_bus_lock();
-        window(y0, y0 + SH - 1);
-        if (send(true, s_strip, (size_t)w * SH * 2) == ESP_OK) s_hash[k] = h;
+        window(y0, y0 + rows - 1);
+        if (send(true, s_strip, (size_t)w * rows * 2) == ESP_OK) s_hash[k] = h;
         if (lock) lcd_bus_unlock();
     }
 }
@@ -1181,6 +1190,18 @@ static void lcd_task(void *arg) {
             else memset(s_hash, 0, sizeof(s_hash));   // redraw everything on the way back
         }
         if (dark) { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(FRAME_MS)); continue; }
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+        if (s_rot >= 0 && s_rot_want != s_rot) {   // a quarter turn: new scan direction, new size, everything redrawn
+            int r = s_rot_want & 3;
+            lcd_bus_lock();
+            cmd(0x36, &TDISPLAY_MADCTL[r], 1);
+            s_panel = r & 1 ? &TDISPLAY_WIDE : &TDISPLAY;
+            lcd_bus_unlock();
+            s_rot = (int8_t)r;
+            memset(s_hash, 0, sizeof(s_hash));
+            ESP_LOGI(TAG, "lcd: rotation %d (%s)", r, s_panel->size);
+        }
+#endif
 
         gather(&f, now);
         if (now - last_decay >= 1000) {   // activity fades; a new second's slot starts at zero
@@ -1202,7 +1223,9 @@ void lcd_start(const char *board, const char *version, lcd_fill_fn fill_fn) {
     if (!s_dev) return;
 #endif
     if (!s_panel || s_task) return;
-    s_strip = heap_caps_malloc((size_t)s_panel->w * SH * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    // A panel that can turn (T-Display) gets a strip as wide as its long side.
+    int strip_w = s_rot >= 0 && s_panel->h > s_panel->w ? s_panel->h : s_panel->w;
+    s_strip = heap_caps_malloc((size_t)strip_w * SH * 2, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
 #if CONFIG_IDF_TARGET_ESP32S3
     if (s_io && s_strip) {
         s_io_buf[0] = s_strip;
@@ -1265,6 +1288,23 @@ bool lcd_sd_slot(int *host, int *cs) {
 
 void lcd_bus_lock(void) { if (s_bus_lock) xSemaphoreTake(s_bus_lock, portMAX_DELAY); }
 void lcd_bus_unlock(void) { if (s_bus_lock) xSemaphoreGive(s_bus_lock); }
+// T-Display rotation, as the owner counts it (0 portrait, 1 landscape, 2 and 3 the same upside down). A build made
+// upside down (CONFIG_WARDRIVEESP_TDISPLAY_FLIP) adds its half turn underneath, so 0 is still its own portrait.
+#if CONFIG_WARDRIVEESP_TDISPLAY_FLIP
+#define ROT_BUILT 2
+#else
+#define ROT_BUILT 0
+#endif
+void lcd_set_rotation(int rot) {
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+    if (s_rot < 0) { s_rot_want = (int8_t)(rot & 3); return; }   // before the probe, which adds the built half turn
+    s_rot_want = (int8_t)((rot + ROT_BUILT) & 3);
+    if (s_task) xTaskNotifyGive(s_task);
+#else
+    (void)rot;
+#endif
+}
+int lcd_rotation(void) { return s_rot < 0 ? -1 : (s_rot_want - ROT_BUILT) & 3; }
 const char *lcd_size(void) { return !s_task ? "" : s_panel->size; }
 
 void lcd_alert(const char *label, uint32_t ms, bool soft, uint32_t rgb, bool police) {

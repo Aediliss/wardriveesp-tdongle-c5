@@ -1953,6 +1953,200 @@ static void xl_splash(const lcd_frame_t *f) {
     text(&font_small, (W - text_w(&font_small, f->version, 0)) / 2, 466, f->version, C_FAINT);
 }
 
+// ── 320x170 (T-Display C5 turned on its side, `lcd rotate landscape`): the slim screens' pieces, side by side ──
+// Header across the top; the link under it; the count on the left, the tiles on the right; every channel along the
+// bottom. 170 rows don't split into whole strips: the last strip is two rows (lcd.c sends only those).
+
+// The link, in its color, the phone holding the board beside it, the uptime at the right.
+static void wide_status(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    bool linked = st->usb || st->ble;
+    uint16_t c = st->usb ? C_GREEN : st->ble ? C_CYAN : C_AMBER;
+    rrect(4, 35, W - 8, 24, 10, c, 3);
+    rrect_line(4, 35, W - 8, 24, 10, 1, c, 11);
+    circle(15, 47, 3, 0, c, linked ? 16 : 8);
+    const char *what = st->usb ? "USB" : st->ble ? "PHONE" : "SCANNING";
+    text_ex(&font_title, 24, 53, what, 1, c, c, SOLID, 16);
+    uint32_t up = (f->now - f->t0) / 1000;
+    char b[16];
+    if (up < 3600) snprintf(b, sizeof(b), "%lu:%02lu", (unsigned long)(up / 60), (unsigned long)(up % 60));
+    else snprintf(b, sizeof(b), "%luh%02lu", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60));
+    int clock_x = W - 12 - text_w(&font_small, b, 0);
+    text(&font_small, clock_x, 52, b, C_DIM);
+    char h[sizeof(st->holder) + 4];
+    uint16_t hc = C_WHITE;
+    if (linked && st->holder[0]) snprintf(h, sizeof(h), "%s", st->holder);
+    else if (linked) snprintf(h, sizeof(h), "%s", st->usb ? "HOST CONNECTED" : "LINKED");
+    else { snprintf(h, sizeof(h), "%s", "NO PHONE LINKED"); hc = C_DIM; }
+    int hx = 24 + text_w(&font_title, what, 1) + 8;
+    while (h[0] && hx + text_w(&font_small, h, 0) > clock_x - 8) h[strlen(h) - 1] = 0;
+    text(&font_small, hx, 52, h, hc);
+}
+
+// APs in range now (big), "+N" new in the last 10 s, and this run's unique APs under it.
+static void wide_count(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    bool linked = st->usb || st->ble;
+    const int x0 = 4, cw = 152, top = 64;
+    fill(x0 + 2, top, 3, 11, C_CYAN);
+    text_ex(&font_small, x0 + 9, top + 10, "IN RANGE", 1, C_DIM, C_DIM, SOLID, 16);
+    if (f->fresh) {
+        char p[12];
+        snprintf(p, sizeof(p), "+%lu", (unsigned long)f->fresh);
+        int pw = text_w(&font_small, p, 0) + 10;
+        rrect(x0 + cw - pw, top - 2, pw, 15, 7, C_GREEN, 4);
+        rrect_line(x0 + cw - pw, top - 2, pw, 15, 7, 1, C_GREEN, 14);
+        text(&font_small, x0 + cw - pw + 5, top + 10, p, C_GREEN);
+    }
+    char a[16];
+    const char *ua = count_short(a, sizeof(a), f->live);
+    const lcd_font_t *nf = count_w(&font_big, a, ua) <= cw - 6 ? &font_big : &font_num;
+    ap_count(nf, x0 + (cw - count_w(nf, a, ua)) / 2, 120, a, ua);
+    int sy = 124;
+    rrect(x0, sy, cw, 18, 6, C_PANEL, 16);
+    rrect_line(x0, sy, cw, 18, 6, 1, C_EDGE, 16);
+    text_ex(&font_small, x0 + 7, sy + 13, linked ? "SENT" : "SEEN", 1, C_DIM, C_DIM, SOLID, 16);
+    char o[16], ob[20];
+    const char *ou = count_short(o, sizeof(o), f->run);
+    snprintf(ob, sizeof(ob), "%s%s", o, ou);
+    text_r(&font_title, x0 + cw - 7, sy + 15, ob, linked ? C_CYAN : C_WHITE);
+}
+
+static void wide_tiles(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    char b[16];
+    const int x0 = 162, tw = (W - 4 - x0 - 4) / 2, x2 = x0 + tw + 4;
+    uint16_t mc = !strcmp(st->mode, "BT") ? C_BLUE : !strcmp(st->mode, "CAP") ? C_MAG : !strcmp(st->mode, "CSI") ? C_AMBER : C_CYAN;
+    slim_tile(x0, 63, tw, "MODE", st->mode[0] ? st->mode : "--", NULL, mc);
+    if (st->channel) snprintf(b, sizeof(b), "%u", st->channel);
+    else snprintf(b, sizeof(b), "--");
+    slim_tile(x2, 63, tw, "CHANNEL", b, st->channel ? (st->channel <= 14 ? "2.4G" : "5G") : NULL, C_YEL);
+    snprintf(b, sizeof(b), "%lu", (unsigned long)st->captures);
+    slim_tile(x0, 101, tw, "CAPTURES", b, NULL, st->captures ? C_MAG : C_EDGE);
+    snprintf(b, sizeof(b), "%lu", (unsigned long)st->bt_devices);
+    slim_tile(x2, 101, tw, "BT DEV", b, NULL, C_BLUE);
+}
+
+// Every channel along the bottom: 2.4 GHz on the left, 5 GHz on the right, the one being scanned in yellow.
+static void wide_spectrum(const lcd_frame_t *f) {
+    const int base = 163, top = 15;
+    hgrad(4, base + 1, W - 8, 1, C_EDGE, C_EDGE);
+    bars(f, 0, 14, 6, 8, 6, base, top);
+    fill_a(120, base - top, 1, top + 1, C_EDGE, 10);
+    bars(f, 14, 28, 125, 7, 5, base, top);
+}
+
+static void wide_dashboard(const lcd_frame_t *f) {
+    background();
+    slim_header(f);
+    wide_status(f);
+    wide_count(f);
+    wide_tiles(f);
+    wide_spectrum(f);
+}
+
+// Page 2: every channel, 2.4 GHz and 5 GHz side by side.
+static void wide_channels(const lcd_frame_t *f) {
+    background();
+    slim_header(f);
+    rrect(4, 35, 152, 131, 8, C_PANEL, 16);
+    rrect_line(4, 35, 152, 131, 8, 1, C_EDGE, 16);
+    text_ex(&font_small, 11, 50, "2.4 GHz", 1, C_DIM, C_DIM, SOLID, 16);
+    if (f->st.channel) {
+        char cb[12];
+        snprintf(cb, sizeof(cb), "CH %u", f->st.channel);
+        text_r(&font_small, 149, 50, cb, C_YEL);
+    }
+    bars(f, 0, 14, 11, 10, 7, 144, 84);
+    static const int N24[] = { 1, 6, 11, 14 };
+    for (size_t i = 0; i < sizeof(N24) / sizeof(N24[0]); i++) {
+        char n[4];
+        snprintf(n, sizeof(n), "%d", N24[i]);
+        int idx = N24[i] - 1;
+        text(&font_small, 11 + idx * 10 + 3 - text_w(&font_small, n, 0) / 2, 161, n, idx == f->cur ? C_YEL : C_DIM);
+    }
+    rrect(164, 35, 152, 131, 8, C_PANEL, 16);
+    rrect_line(164, 35, 152, 131, 8, 1, C_EDGE, 16);
+    text_ex(&font_small, 171, 50, "5 GHz", 1, C_DIM, C_DIM, SOLID, 16);
+    bars(f, 14, 28, 171, 5, 4, 144, 84);
+    static const struct { int idx; const char *n; } L5[] = { {14, "36"}, {22, "100"}, {34, "149"} };
+    for (size_t i = 0; i < sizeof(L5) / sizeof(L5[0]); i++)
+        text(&font_small, 171 + (L5[i].idx - 14) * 5, 161, L5[i].n, L5[i].idx == f->cur ? C_YEL : C_DIM);
+}
+
+static void wide_splash(const lcd_frame_t *f) {
+    background();
+    const int cx = 82, cy = 85, R = 70;
+    for (int r = 23; r <= R; r += 23) circle(cx, cy, r, 1, C_TEAL, 12);
+    fill_a(cx - R - 2, cy, 2 * R + 4, 1, C_TEAL, 8);
+    fill_a(cx, cy - R - 2, 1, 2 * R + 4, C_TEAL, 8);
+    sweep(cx, cy, R, f->now - f->t0);
+    circle(cx, cy, 4, 0, C_WHITE, 16);
+    const int mx = 236;   // the right half's middle
+    int hw = text_w(&font_head, "WARDRIVE", 2);
+    glow(&font_head, mx - hw / 2, 74, "WARDRIVE", C_TEAL, 2);
+    text_ex(&font_head, mx - hw / 2, 74, "WARDRIVE", 2, C_CYAN, C_MAG, HORIZ, 16);
+    esp_pill(mx - (text_w(&font_title, "ESP", 0) + 10) / 2, 84);
+    char a[40], *b2 = NULL;
+    snprintf(a, sizeof(a), "%s", f->board);
+    if (text_w(&font_small, a, 0) > 150 && (b2 = strchr(a, ' '))) *b2++ = 0;
+    text(&font_small, mx - text_w(&font_small, a, 0) / 2, b2 ? 126 : 134, a, C_DIM);
+    if (b2) text(&font_small, mx - text_w(&font_small, b2, 0) / 2, 142, b2, C_DIM);
+    text(&font_small, mx - text_w(&font_small, f->version, 0) / 2, 160, f->version, C_FAINT);
+}
+
+// An app alert: the warning sign on the left, the label as big as it fits on the right.
+static void wide_alert(const lcd_frame_t *f) {
+    uint16_t c, dark;
+    alert_colors(f, &c, &dark);
+    bool lit = f->alert_on || f->alert_police;
+    uint16_t fg = lit ? C_WHITE : c;
+    if (lit) vgrad(0, s_y0, W, SH, mix(c, dark, s_y0, H), mix(c, dark, s_y0 + SH - 1, H));
+    else { background(); vgrad(0, s_y0, W, SH, mix(dark, C_BLACK, s_y0, H), mix(dark, C_BLACK, s_y0 + SH - 1, H)); }
+    rrect_line(4, 4, W - 8, H - 8, 14, 3, fg, 16);
+    warn_triangle(66, 38, 84, 48, fg, lit ? c : C_BLACK);
+    const int mx = 214, maxw = 176;
+    const lcd_font_t *lf = text_w(&font_head, f->alert, 1) <= maxw ? &font_head : &font_title;
+    const char *sp = strchr(f->alert, ' ');
+    if (text_w(lf, f->alert, 1) > maxw && sp) {   // two lines, split at a space
+        char a[sizeof(f->alert)];
+        snprintf(a, sizeof(a), "%s", f->alert);
+        char *b = a + (sp - f->alert);
+        *b++ = 0;
+        lf = text_w(&font_head, a, 1) <= maxw && text_w(&font_head, b, 1) <= maxw ? &font_head : &font_title;
+        text_ex(lf, mx - text_w(lf, a, 1) / 2, 78, a, 1, fg, fg, SOLID, 16);
+        text_ex(lf, mx - text_w(lf, b, 1) / 2, 104, b, 1, fg, fg, SOLID, 16);
+    } else {
+        if (text_w(lf, f->alert, 1) > maxw) lf = &font_small;
+        text_ex(lf, mx - text_w(lf, f->alert, 1) / 2, 92, f->alert, 1, fg, fg, SOLID, 16);
+    }
+    text_ex(&font_small, mx - text_w(&font_small, "ALERT FROM THE APP", 1) / 2, 132, "ALERT FROM THE APP", 1, fg, fg, SOLID, 10);
+}
+
+// A firmware update: the ring on the left, what's happening on the right.
+static void wide_update(const lcd_frame_t *f) {
+    const lcd_status_t *st = &f->st;
+    background();
+    slim_header(f);
+    const int cx = 80, cy = 100;
+    update_ring(f, cx, cy, 50, 9, 6, false);
+    update_pct(f, &font_num, &font_mid, &font_title, cx, cy + 12, 2 * (50 - 9 - 4));
+    const int mx = 236;
+    const char *title = st->ota_installing ? "INSTALLING" : "UPDATING";
+    text_ex(&font_title, mx - text_w(&font_title, title, 2) / 2, 66, title, 2, C_CYAN, C_MAG, HORIZ, 16);
+    char b[32];
+    if (st->ota_installing) snprintf(b, sizeof(b), "CHECKING THE IMAGE");
+    else snprintf(b, sizeof(b), "%lu / %lu KB", (unsigned long)st->ota_kb, (unsigned long)st->ota_total_kb);
+    text_ex(&font_small, mx - text_w(&font_small, b, 1) / 2, 96, b, 1, C_DIM, C_DIM, SOLID, 16);
+    const char *w = st->ota_installing ? "RESTARTS BY ITSELF" : "KEEP POWER ON";
+    if (text_w(&font_title, w, 1) > W - 160) w = st->ota_installing ? "RESTARTING" : "POWER ON";
+    int breathe = (int)((f->now / 70) % 16);
+    if (breathe > 8) breathe = 16 - breathe;
+    uint16_t wc = st->ota_installing ? C_GREEN : C_AMBER;
+    text_ex(&font_title, mx - text_w(&font_title, w, 1) / 2, 128, w, 1, wc, wc, SOLID, 9 + breathe * 7 / 8);
+    update_stream(f, 150, 162, W - 10, 3);
+}
+
 // ── public ──
 int lcd_act_index(uint8_t ch) {
     if (ch >= 1 && ch <= 14) return ch - 1;
@@ -1968,6 +2162,14 @@ void lcd_draw_strip(uint16_t *strip, int y0, const lcd_frame_t *f) {
     s_w = f->w;
     s_h = f->h;
     if (s_h < 100) { tiny_scene(f); return; }   // 160x80 (T-Dongle C5)
+    if (s_w >= 300 && s_h < 200) {   // 320x170 (T-Display C5 on its side)
+        if (f->st.ota) wide_update(f);
+        else if (f->alerting && is_toy(f->alert)) toy_alert(f);
+        else if (f->alerting) wide_alert(f);
+        else if (f->now - f->t0 < 2200) wide_splash(f);
+        else f->page == 1 ? wide_channels(f) : wide_dashboard(f);
+        return;
+    }
     bool mini = s_h < 200, slim = !mini && s_w < 200, xl = s_w >= 300;
     if (f->st.ota) mini ? mini_update(f) : slim ? slim_update(f) : update_scene(f);
     else if (f->alerting && is_toy(f->alert)) toy_alert(f);

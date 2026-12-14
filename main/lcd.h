@@ -97,6 +97,11 @@ void lcd_set_mini_pin5(int mode);
 bool lcd_running(void);
 /// "240x320" / "128x128" while a screen runs, else "".
 const char *lcd_size(void);
+/// T-Display C5 builds: turn the screen (0 portrait, 1 landscape, 2 portrait upside down, 3 landscape the other way).
+/// Called before the probe it picks the starting rotation; after, the screen turns at its next frame. Elsewhere: nothing.
+void lcd_set_rotation(int rot);
+/// The rotation set (0-3), or -1 on a screen that doesn't turn.
+int lcd_rotation(void);
 /// A Wi-Fi AP sighting (Wi-Fi scan or capture): unique count, "+new" ticker, channel activity.
 void lcd_note_ap(const uint8_t *bssid, uint8_t channel);
 /// Full-screen flashing banner for `ms` (0 ends it). `soft` banners never replace one already showing. `rgb`: the

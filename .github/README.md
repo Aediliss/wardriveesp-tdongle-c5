@@ -19,7 +19,8 @@ Details, pins, design choices and open issues are in [TDONGLE_C5.md](../TDONGLE_
 [CYD_2432S028.md](../CYD_2432S028.md) and the `cyd` releases.
 
 **Also: a LilyGO T-Display C5 test build**, not yet run on hardware. Stock WardriveESP supports the T-Display C5 itself
-since 1.7.12 (touch, both buttons, battery), so stock is the better pick for that board. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
+since 1.7.12 (touch, both buttons, battery), in portrait. This build adds a landscape screen (double tap, or
+`lcd rotate landscape`), saved on the board. See [TDISPLAY_C5.md](../TDISPLAY_C5.md) and the
 `tdisplay` releases.
 
 RocketGod's own README for WardriveESP is [README.md](../README.md).

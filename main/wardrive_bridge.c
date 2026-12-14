@@ -3024,7 +3024,21 @@ static void td_tap(void) {
     if (lcd_alert_showing() || (s_led_task && s_led_fx != LED_IDLE)) { on_touch(LCD_TOUCH_DISMISS); return; }
     lcd_page_next();
 }
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+static void lcd_rot_save(int rot);
+#endif
 static void td_double(void) {
+#if CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
+    // No LED to brighten: a double tap turns the screen between portrait and landscape, and the choice is saved.
+    int rot = lcd_rotation();
+    if (rot >= 0) {
+        rot ^= 1;
+        lcd_set_rotation(rot);
+        lcd_rot_save(rot);
+        ESP_LOGI(TAG, "button: screen %s", rot & 1 ? "landscape" : "portrait");
+        return;
+    }
+#endif
     if (s_led_virtual) return;
     static const uint8_t STEPS[] = { 10, 25, 50, 100 };
     uint8_t next = STEPS[0];
@@ -3737,6 +3751,23 @@ static int stored_lcd_mode(void) {
     return v >= 0 && v <= 2 ? (int)v : 0;
 }
 
+/// `lcd rotate` (NVS "lcdrot"): the T-Display's screen rotation, 0 portrait, 1 landscape, 2 / 3 the same upside down.
+__attribute__((unused)) static int stored_lcd_rot(void) {
+    nvs_handle_t h;
+    uint8_t v = 0;
+    if (nvs_open("iosesp", NVS_READONLY, &h) != ESP_OK) return 0;
+    if (nvs_get_u8(h, "lcdrot", &v) != ESP_OK) v = 0;
+    nvs_close(h);
+    return v & 3;
+}
+__attribute__((unused)) static void lcd_rot_save(int rot) {
+    nvs_handle_t h;
+    if (nvs_open("iosesp", NVS_READWRITE, &h) != ESP_OK) return;
+    nvs_set_u8(h, "lcdrot", (uint8_t)(rot & 3));
+    nvs_commit(h);
+    nvs_close(h);
+}
+
 static void board_init(void) {
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
     // The build is the identity: no probes (the other boards' would drive its pins) and nothing to pick by hand.
@@ -3755,6 +3786,7 @@ static void board_init(void) {
     (void)board_is_awok;
 #elif CONFIG_WARDRIVEESP_BOARD_TDISPLAY_C5
     // The build is the identity: no probes (the other boards' would drive its pins) and nothing to pick by hand.
+    lcd_set_rotation(stored_lcd_rot());   // the panel comes up the way it was left
     s_has_lcd = lcd_probe_tdisplay();
     const board_t picked = BOARD_NONE;
     (void)stored_board;
@@ -3959,7 +3991,32 @@ static void cmd_board(const char *arg) {
 /// stays white. `lcd` alone shows the mode.
 static void cmd_lcd(const char *arg) {
     while (*arg == ' ') arg++;
+    if (!strncmp(arg, "rotate", 6)) {   // T-Display: `lcd rotate [portrait | landscape | 0-3]`, saved, takes effect at once
+        int cur = lcd_rotation();
+        if (cur < 0) { send_line("lcd rotate: this screen doesn't turn"); return; }
+        const char *v = arg + 6;
+        while (*v == ' ') v++;
+        static const char *const NAMES[4] = { "portrait", "landscape", "portrait (upside down)", "landscape (other way)" };
+        int r = -1;
+        if (!*v) r = cur ^ 1;   // no argument: the other way
+        else if (!strcmp(v, "portrait") || !strcmp(v, "vertical")) r = 0;
+        else if (!strcmp(v, "landscape") || !strcmp(v, "horizontal")) r = 1;
+        else if (v[0] >= '0' && v[0] <= '3' && !v[1]) r = v[0] - '0';
+        if (r < 0) {
+            send_line("lcd rotate %d (%s)  ·  lcd rotate portrait | landscape | 0-3 (2, 3: upside down)", cur, NAMES[cur]);
+            return;
+        }
+        lcd_set_rotation(r);
+        lcd_rot_save(r);
+        send_line("lcd rotate %d (%s) stored", r, NAMES[r]);
+        return;
+    }
     if (strncmp(arg, "mode", 4) != 0) {
+        if (lcd_rotation() >= 0) {
+            int cur = lcd_rotation();
+            send_line("lcd rotate %d  (lcd rotate portrait | landscape | 0-3: 0 portrait, 1 landscape, 2 / 3 upside down)", cur);
+            return;
+        }
         send_line("lcd mode %d  (lcd mode 0 | 1 | 2, then reboot: 0 backlight low, 1 pin 5 is reset, 2 backlight high)",
                   stored_lcd_mode());
         return;
