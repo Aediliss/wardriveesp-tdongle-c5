@@ -80,7 +80,7 @@
 
 static const char *TAG = "WardriveESP";
 
-#define FW_VERSION     "1.7.12"
+#define FW_VERSION     "1.7.16"
 // Shown by `info` and the boot log only. Never part of FW_VERSION: the apps compare versions number by number, so
 // "1.6.6-dev" would read as 1.6.0 and get offered the published firmware as an "update".
 #define FW_TAG         ""
@@ -640,7 +640,7 @@ static void send_caps_to(uint8_t sinks) {
             sdrun_space(&total_mb, &free_mb);
             snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "sd=1 sd_free_mb=%lu ", (unsigned long)free_mb);
         }
-        int len = snprintf(buf, sizeof(buf), "WD:CAPS fw=%s chip=%s bands=%s ota=1 bt=1 gps=%d cap=1 usb=1 csi=%d %slink=%s chans=",
+        int len = snprintf(buf, sizeof(buf), "WD:CAPS fw=%s chip=%s bands=%s ota=1 bt=1 gps=%d cap=1 tx=1 usb=1 csi=%d %slink=%s chans=",
                            FW_VERSION, CONFIG_IDF_TARGET, s_has_5g ? "2g,5g" : "2g", s_gps_present ? 1 : 0,
                            CSI_SUPPORTED ? 1 : 0, extra, sink_name(EACH[i]));
         format_channel_list(buf, len, sizeof(buf), s_supported, s_supported_n);
@@ -793,6 +793,8 @@ static volatile int    s_gps_sats = 0;
 static volatile bool   s_gps_dirty = false;   // a new valid fix parsed since the last WD:GPS emit
 static volatile uint32_t s_gps_fix_ms = 0;    // when the last valid fix was parsed (offline run rows)
 static volatile float  s_gps_hdop = 0;
+static volatile uint32_t s_gps_heard_ms = 0;  // the last GGA / RMC sentence (the screen: a module still talking)
+static volatile int    s_gps_in_view = 0;     // GGA's satellite count while there is no fix yet
 
 // Fixed-point format a signed double into `buf` with `dec` fractional digits (scale = 10^dec), using only
 // integer printf conversions — the firmware may be built with newlib's nano formatting, which drops %f, so
@@ -836,6 +838,7 @@ static void handle_nmea(char *line) {
     bool rmc = (strncmp(type, "RMC", 3) == 0);
     if (!gga && !rmc) return;
     s_gps_talking = true;
+    s_gps_heard_ms = (uint32_t)(esp_timer_get_time() / 1000);
     char *star = strchr(line, '*'); if (star) *star = '\0';   // drop the *CS checksum
     // Split on commas, preserving empty fields (strtok would collapse them — NMEA has many).
     char *f[20]; int nf = 0; f[nf++] = line;
@@ -843,6 +846,7 @@ static void handle_nmea(char *line) {
 
     double lat, lon;
     if (gga) {
+        if (nf >= 8) s_gps_in_view = atoi(f[7]);
         if (nf < 10 || atoi(f[6]) <= 0) return;  // fix quality 0 = no fix
         lat = nmea_coord(f[2], f[3]); lon = nmea_coord(f[4], f[5]);
         if (lat == 0 && lon == 0) return;
@@ -3454,6 +3458,14 @@ static void lcd_fill(lcd_status_t *st) {
     uint32_t wait_bytes;
     sdrun_pending(&st->sd_waiting, &wait_bytes);
     sdx_fill(st);
+#if CONFIG_WARDRIVEESP_GPS_ENABLE
+    uint32_t heard = s_gps_heard_ms, now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (heard && now_ms - heard < 5000) {
+        st->gps = gps_fix_now() ? 1 : 0;
+        int n = st->gps ? s_gps_sats : s_gps_in_view;
+        st->gps_sats = (uint8_t)(n < 0 ? 0 : n > 99 ? 99 : n);
+    }
+#endif
     OTA_FILL(st);
 }
 #endif
@@ -3691,6 +3703,7 @@ static void cmd_help(void) {
     }
     if (s_cp_caps[0]) send_line("  coproc        second radio  ·  coproc mode btc|wifi|off  (Bluetooth Classic, Wi-Fi 2.4 GHz)");
     send_line("  reboot        restart the board");
+    send_line("  tx ...        transmit a raw 802.11 frame  ·  tx ch=6 n=1 data=<hex>");
 }
 
 static void cmd_info(void) {
@@ -3945,6 +3958,78 @@ static void cmd_reboot(void) {
 
 static SemaphoreHandle_t s_cmd_lock;   // commands from BLE and USB run one at a time
 
+static int tx_hex_nibble(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+// Decode a hex string (optional ':' / ' ' separators) into out[], up to maxlen bytes. -1 on a bad digit or a
+// trailing half-byte. Only cmd_tx uses it.
+static int tx_hex_to_bytes(const char *h, uint8_t *out, int maxlen) {
+    int n = 0;
+    while (*h && n < maxlen) {
+        if (*h == ':' || *h == ' ') { h++; continue; }
+        int hi = tx_hex_nibble(h[0]);
+        int lo = h[1] ? tx_hex_nibble(h[1]) : -1;
+        if (hi < 0 || lo < 0) return -1;
+        out[n++] = (uint8_t)((hi << 4) | lo);
+        h += 2;
+    }
+    return n;
+}
+
+// The Wi-Fi library gates esp_wifi_80211_tx() behind an internal check that drops any raw frame whose source address
+// (addr2) is not this interface's own MAC. The recon tool's frames legitimately carry a spoofed source (a deauth uses
+// the AP's BSSID as source), so without overriding this the radio emits nothing, which is exactly the sent=0 the bench
+// saw. Overriding the check to pass lets the host-built frame go out verbatim; it is global by design so it wins over
+// the library symbol, and it touches only raw TX, not RX/capture or the CSI path.
+int ieee80211_raw_frame_sanity_check(int32_t arg, int32_t arg2, int32_t arg3) {
+    (void)arg; (void)arg2; (void)arg3;
+    return 0;
+}
+
+// Transmit a raw 802.11 frame the host hands us as hex, `n` times with `gap` ms between, on 2.4 GHz channel `ch`.
+// The frame (deauth / auth / assoc / EAPOL-Start / WPS) is built host-side, so the board stays a dumb radio and the
+// app keeps the one vetted copy of each frame. Re-assert the channel before each frame because the scan task hops on
+// its own. Uses the same esp_wifi_80211_tx path the CSI transmitter already proves on this hardware (en_sys_seq=true).
+// Serialized with the other commands under the command lock, so the static buffer is safe.
+static void cmd_tx(const char *arg) {
+    int ch = 0, n = 1, gap = 5;
+    const char *q;
+    if ((q = strstr(arg, "ch="))  != NULL) ch  = atoi(q + 3);
+    if ((q = strstr(arg, "n="))   != NULL) n   = atoi(q + 2);
+    if ((q = strstr(arg, "gap=")) != NULL) gap = atoi(q + 4);
+    const char *hex = strstr(arg, "data=");
+    if (!hex) { send_line("WD:ERR reason=tx_no_data"); return; }
+    hex += 5;
+    // Any channel the radio can actually tune: 2.4 GHz always, and 5 GHz on a dual-band board (channel_supported tracks
+    // what s_has_5g allows). A 2.4-only board still refuses 5 GHz here. (field 2026-12-20: 5 GHz targets were unhittable.)
+    if (ch < 1 || !channel_supported((uint8_t)ch)) { send_line("WD:ERR reason=tx_bad_channel ch=%d", ch); return; }
+    if (n < 1) n = 1; else if (n > 128) n = 128;
+    if (gap < 0) gap = 0; else if (gap > 500) gap = 500;
+    static uint8_t frame[512];
+    int len = tx_hex_to_bytes(hex, frame, (int)sizeof(frame));
+    if (len < 24 || len > (int)sizeof(frame)) { send_line("WD:ERR reason=tx_bad_frame len=%d", len); return; }
+    int ok = 0;
+    esp_err_t last = ESP_OK;
+    // A 5 GHz frame must leave at an OFDM rate (11a); 2.4 uses 11g. The driver's default raw rate is 1 Mbps DSSS, which
+    // is invalid on 5 GHz and never goes out. Set it once, the way the CSI transmitter already proves on this silicon.
+    wifi_tx_rate_config_t txrate = { .phymode = is_5ghz((uint8_t)ch) ? WIFI_PHY_MODE_11A : WIFI_PHY_MODE_11G, .rate = WIFI_PHY_RATE_6M };
+    if (esp_wifi_config_80211_tx(WIFI_IF_STA, &txrate) != ESP_OK) esp_wifi_config_80211_tx_rate(WIFI_IF_STA, WIFI_PHY_RATE_6M);
+    for (int i = 0; i < n; i++) {
+        esp_wifi_set_channel((uint8_t)ch, WIFI_SECOND_CHAN_NONE);
+        esp_err_t e = esp_wifi_80211_tx(WIFI_IF_STA, frame, len, true);
+        if (e == ESP_OK) ok++; else last = e;
+        if (gap) vTaskDelay(pdMS_TO_TICKS(gap));
+    }
+    // Report ok only when every frame went out; otherwise err with the esp_err name, so a failure is debuggable over
+    // BLE without a UART (the bench's finding: "WD:TX ok ... sent=0" was contradictory).
+    if (ok == n) send_line("WD:TX ok ch=%d sent=%d/%d len=%d", ch, ok, n, len);
+    else send_line("WD:TX err ch=%d sent=%d/%d len=%d err=%s", ch, ok, n, len, esp_err_to_name(last));
+}
+
 static void exec_command(char *p) {
     char word[16];
     size_t wlen = strcspn(p, " ");
@@ -3979,6 +4064,7 @@ static void exec_command(char *p) {
         }
     }
     else if (!strcmp(word, "led"))      cmd_led(rest);
+    else if (!strcmp(word, "tx"))       cmd_tx(rest);
     else if (!strcmp(word, "board"))    cmd_board(rest);
     else if (!strcmp(word, "lcd"))      cmd_lcd(rest);
     else if (!strcmp(word, "screen"))   cmd_screen();

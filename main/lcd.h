@@ -36,6 +36,8 @@ typedef struct {
     uint32_t sd_rate;        // bytes a second for this file (0 = not known yet)
     uint32_t sd_sent_ms;     // how long SENT has shown
     uint32_t sd_sent_bytes;  // every run taken this time
+    int8_t   gps;            // the board's own GPS: -1 none heard, 0 talking without a fix, 1 a fix
+    uint8_t  gps_sats;       // satellites: used for the fix, or in view while it searches
 } lcd_status_t;
 
 typedef void (*lcd_fill_fn)(lcd_status_t *st);

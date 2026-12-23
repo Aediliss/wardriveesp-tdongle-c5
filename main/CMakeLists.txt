@@ -7,3 +7,8 @@ idf_component_register(
 )
 # Record the cause of a crash in RTC memory before the stock panic handler runs (reported as WD:CRASH next boot).
 target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=esp_panic_handler")
+
+# esp_wifi's net80211 lib also defines ieee80211_raw_frame_sanity_check as a strong symbol, so the override in
+# wardrive_bridge.c collides at link. Allow the duplicate: our object links first, so the linker keeps ours and
+# esp_wifi_80211_tx then accepts the recon tool's spoofed-source frames. First definition wins, this link only.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--allow-multiple-definition")
