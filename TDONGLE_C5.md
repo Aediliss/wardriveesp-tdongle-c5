@@ -1,6 +1,6 @@
-# WardriveESP 1.7.12: LilyGO T-Dongle C5 support (screen, LED, button)
+# WardriveESP 1.7.16: LilyGO T-Dongle C5 support (screen, LED, button)
 
-Changes to the 1.7.12 source zip from rocketgod.dev/WardriveESP. Take it whole, in part, or rewrite it however
+Changes to the 1.7.16 source zip from rocketgod.dev/WardriveESP. Take it whole, in part, or rewrite it however
 suits the codebase. It's MIT like the rest.
 
 **Status: still testing.** It runs on T-Dongle C5s with both chip revisions (ESP32-C5 rev 1.2 and rev 1.0). The
@@ -42,6 +42,9 @@ and watching memory (see "Memory" below).
   - `board_detect` returns `BOARD_TDONGLE_C5`.
   - If you'd rather have a runtime fingerprint, the TF CS on 23 reads pulled up here (logged at boot). I haven't
     worked out a signature that safely tells it apart from the Koko/AWOK/Mini, so I didn't try.
+- **No raw transmit.** Upstream 1.7.16 adds a `tx` command that sends any 802.11 frame the host hands it, with a
+  spoofed source, and overrides the Wi-Fi library's check on raw frames to allow it. This build leaves all of that out
+  (and `tx=1` out of `WD:CAPS`).
 - **Board id appended at the end of `board_t`**, after upstream's own boards (after `BOARD_LILYGO_TDISPLAY_C5`, 13, new in 1.7.12), so the
   advert's board byte for existing boards doesn't move: the T-Dongle is 14. If upstream adds another board, it takes 14
   as well, and the next merge moves this one up again. CAPS sends
@@ -49,7 +52,7 @@ and watching memory (see "Memory" below).
   in `ext_build` and to `board_pin_busy` (0-7, 10, 23, 28).
 - **Start order:** in `board_init`, `lcd_start`, then `led_start` (APA102 path, no RMT channel; its 3.5 KB task also
   polls the button).
-- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays upstream's (`1.7.12`), so the app's update check is
+- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays upstream's (`1.7.16`), so the app's update check is
   unaffected.
 - **Picking a board by hand (1.7.10):** in a T-Dongle build there's nothing to pick. `board_init` skips both the
   hand-picked path and the probes, and `picked` stays `BOARD_NONE`.
@@ -98,8 +101,8 @@ Some community firmware puts the LED on 2/7, shared with the SPI bus. That's wro
 
 ## Files
 
-- The first commit imports the untouched 1.7.11 zip, and `WardriveESP 1.7.12 (upstream, unmodified)` brings in the
-  untouched 1.7.12 zip, merged into this work. Compare `main` against that upstream 1.7.12 commit for the whole change, or apply the `.patch` from the release with `git apply` inside the zip's `source/` directory.
+- The first commit imports the untouched 1.7.11 zip, and `WardriveESP 1.7.16 (upstream, unmodified)` brings in the
+  untouched 1.7.16 zip, merged into this work. Compare `main` against that upstream 1.7.16 commit for the whole change, or apply the `.patch` from the release with `git apply` inside the zip's `source/` directory.
 - Release assets: `-merged.bin` (full image, flash at 0x0), `-app.bin` (OTA), and the same `.patch`.
 - `docs/screens-160x80.png`: every scene rendered by `lcd_preview`.
 - `tools/wdusb.py`: a small host script for the USB session (`caps`, `cmd`, `ota`, `log`). It opens the port without

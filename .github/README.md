@@ -1,6 +1,6 @@
 # WardriveESP for the LilyGO T-Dongle C5
 
-T-Dongle C5 support for [RocketGod's WardriveESP](https://rocketgod.dev/WardriveESP/), built on the 1.7.12 source (MIT).
+T-Dongle C5 support for [RocketGod's WardriveESP](https://rocketgod.dev/WardriveESP/), built on the 1.7.16 source (MIT).
 It uses the dongle's screen, RGB LED and button. This is not an official release, and it's **still in testing**.
 
 ![Every screen the T-Dongle build draws](../docs/screens-160x80.png)
@@ -40,9 +40,9 @@ The dongle has no GPS: GPIO 4 is the LED clock, and the Qwiic port sits on UART0
 Grab the images from [Releases](https://github.com/Aediliss/wardriveesp-tdongle-c5/releases).
 
 - **A board already running WardriveESP:** update it over its USB session, with no button presses:
-  `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.12-tdongle_c5-app.bin` (needs pyserial).
+  `python3 tools/wdusb.py /dev/cu.usbmodemXXXX ota WardriveESP-1.7.16-tdongle_c5-app.bin` (needs pyserial).
 - **A fresh board:**
-  `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.12-tdongle_c5-merged.bin`.
+  `esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.16-tdongle_c5-merged.bin`.
   On ESP32-C5 rev 1.0 chips, hold BOOT while plugging in, add `--before no-reset`, and leave out `--erase-all`: a
   full-chip erase drops their USB connection.
 
@@ -60,8 +60,8 @@ idf.py -B build-tdongle -D SDKCONFIG=build-tdongle/sdkconfig \
 
 ## History
 
-The first commit is RocketGod's 1.7.11 source zip, untouched. His 1.7.12 zip comes in, also untouched, as the commit
-`WardriveESP 1.7.12 (upstream, unmodified)`, merged into this work. Comparing `main` against that commit gives the
+The first commit is RocketGod's 1.7.11 source zip, untouched. His 1.7.16 zip comes in, also untouched, as the commit
+`WardriveESP 1.7.16 (upstream, unmodified)`, merged into this work. Comparing `main` against that commit gives the
 whole change.
 
 ## License

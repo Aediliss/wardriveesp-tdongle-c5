@@ -1,4 +1,4 @@
-# WardriveESP 1.7.12: LilyGO T-Display C5 (test build)
+# WardriveESP 1.7.16: LilyGO T-Display C5 (test build)
 
 **Not yet run on real hardware.** It's built from LilyGO's published pin map and factory example, and it compiles
 cleanly. The screen layouts are checked in the preview renderer. Nobody has flashed it to a T-Display C5 yet, and
@@ -38,7 +38,7 @@ half turn underneath, so `portrait` there is still its own upside-down portrait.
 Get the images from the newest `tdisplay` release.
 
 ```sh
-esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.12-tdisplay_c5-merged.bin
+esptool --chip esp32c5 -p PORT write_flash --erase-all 0x0 WardriveESP-1.7.16-tdisplay_c5-merged.bin
 ```
 
 If esptool can't connect: hold BOOT, press and release RST, then release BOOT (LilyGO's procedure).
