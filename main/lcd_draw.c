@@ -226,11 +226,38 @@ static void battery(int pct, int x, int y) {
     text(&font_small, x + 18 - text_w(&font_small, b, 0) / 2, y + 14, b, C_WHITE);
 }
 
+// A small satellite: body, two solar panels, a dish arm.
+static void sat_icon(int x, int y, uint16_t c) {
+    fill(x + 5, y + 4, 5, 5, c);
+    fill(x, y + 5, 4, 3, c);
+    fill(x + 11, y + 5, 4, 3, c);
+    fill(x + 7, y + 10, 1, 3, c);
+    fill(x + 5, y + 13, 5, 1, c);
+}
+
+// The board's own GPS on the big screen's header, right-aligned at `xr`: satellites in green with a fix, amber while
+// it searches (in view), NO GPS when no module talks. The 240-wide headers have no room for it (it meets the ESP pill).
+static void gps_badge(const lcd_frame_t *f, int xr) {
+    const lcd_status_t *st = &f->st;
+    if (W < 300) return;
+    if (st->gps < 0) {
+        sat_icon(xr - text_w(&font_small, "NO GPS", 0) - 19, 12, C_FAINT);
+        text_r(&font_small, xr, 26, "NO GPS", C_FAINT);
+        return;
+    }
+    uint16_t c = st->gps > 0 ? C_GREEN : C_AMBER;
+    char b[12];
+    snprintf(b, sizeof(b), st->gps > 0 ? "%u SATS" : "%u NO FIX", st->gps_sats);
+    sat_icon(xr - text_w(&font_small, b, 0) - 19, 12, c);
+    text_r(&font_small, xr, 26, b, c);
+}
+
 static void header(const lcd_frame_t *f) {
     vgrad(0, 0, W, 42, C_HEAD0, C_HEAD1);
     text_ex(&font_head, 9, 29, "WARDRIVE", 0, C_CYAN, C_MAG, HORIZ, 16);
     esp_pill(9 + text_w(&font_head, "WARDRIVE", 0) + 6, 11);
     battery(f->st.batt_pct, W - 44, 12);
+    gps_badge(f, f->st.batt_pct >= 0 ? W - 52 : W - 10);
     hgrad(0, 41, W, 2, C_CYAN, C_MAG);
     int gx = (int)((f->now / 6) % (W + 80)) - 40;   // a glint runs along the edge
     for (int i = -40; i <= 40; i++) {
@@ -1738,14 +1765,16 @@ static void xl_dots(const lcd_frame_t *f, int cy) {
 static void xl_status(const lcd_frame_t *f) {
     const lcd_status_t *st = &f->st;
     bool linked = st->usb || st->ble;
-    uint16_t c = st->usb ? C_GREEN : st->ble ? C_CYAN : C_AMBER;
+    bool sd = !linked && st->sd_log;   // an offline run going to the card
+    uint16_t c = st->usb ? C_GREEN : st->ble ? C_CYAN : sd ? C_MAG : C_AMBER;
     rrect(8, 52, W - 16, 52, 16, c, 3);
     rrect_line(8, 52, W - 16, 52, 16, 1, c, 11);
     int pulse = linked ? 16 : (int)((f->now / 90) % 16);
     if (!linked && pulse > 8) pulse = 16 - pulse;
     circle(30, 78, 11, 0, c, linked ? 4 : pulse / 2);
     circle(30, 78, 6, 0, c, linked ? 16 : 8 + pulse);
-    const char *what = st->usb ? "USB" : st->ble ? "BLUETOOTH" : "SCANNING";
+    const char *what = st->usb ? "USB" : st->ble ? "BLUETOOTH" : sd ? "SAVING TO SD" :
+                       st->sd_wait_gps ? "NO GPS FIX" : st->no_slot ? "SCANNING" : "NOT SAVING";
     text_ex(&font_mid, 50, 76, what, 1, c, c, SOLID, 16);
     uint32_t up = (f->now - f->t0) / 1000;
     char b[24];
@@ -1756,6 +1785,7 @@ static void xl_status(const lcd_frame_t *f) {
     uint16_t hc = C_WHITE;
     if (linked && st->holder[0]) snprintf(h, sizeof(h), "%s", st->holder);
     else if (linked) snprintf(h, sizeof(h), "%s", st->usb ? "HOST CONNECTED" : "PHONE LINKED");
+    else if (sd) snprintf(h, sizeof(h), "%lu ROWS SAVED", (unsigned long)st->sd_rows);
     else { snprintf(h, sizeof(h), "%s", "NO PHONE LINKED"); hc = C_DIM; }
     while (h[0] && text_w(&font_small, h, 0) > W - 72) h[strlen(h) - 1] = 0;
     text(&font_small, 50, 95, h, hc);
@@ -1912,23 +1942,28 @@ static void xl_info(const lcd_frame_t *f) {
     if (text_w(&font_mid, a, 0) > W - 28 && (b2 = strchr(a, ' '))) *b2++ = 0;
     text(&font_mid, 14, 110, a, C_WHITE);
     if (b2) text(b2 && text_w(&font_mid, b2, 0) <= W - 28 ? &font_mid : &font_small, 14, 134, b2, C_WHITE);
-    int y = 168;
-    xl_row(y, "FIRMWARE", f->version, C_CYAN); y += 32;
-    xl_row(y, "LINK", st->usb ? "USB" : st->ble ? "BLUETOOTH" : "NONE", st->usb ? C_GREEN : st->ble ? C_CYAN : C_AMBER); y += 32;
-    xl_row(y, "HELD BY", linked && st->holder[0] ? st->holder : linked ? "A HOST" : "NOBODY", linked ? C_WHITE : C_DIM); y += 32;
+    int y = 162;
+    const int dy = 27;
+    xl_row(y, "FIRMWARE", f->version, C_CYAN); y += dy;
+    xl_row(y, "LINK", st->usb ? "USB" : st->ble ? "BLUETOOTH" : "NONE", st->usb ? C_GREEN : st->ble ? C_CYAN : C_AMBER); y += dy;
+    xl_row(y, "HELD BY", linked && st->holder[0] ? st->holder : linked ? "A HOST" : "NOBODY", linked ? C_WHITE : C_DIM); y += dy;
     uint32_t up = (f->now - f->t0) / 1000;
     snprintf(b, sizeof(b), "%luh %02lum %02lus", (unsigned long)(up / 3600), (unsigned long)((up / 60) % 60), (unsigned long)(up % 60));
-    xl_row(y, "UPTIME", b, C_WHITE); y += 32;
+    xl_row(y, "UPTIME", b, C_WHITE); y += dy;
     snprintf(b, sizeof(b), "%lu", (unsigned long)f->run);
-    xl_row(y, linked ? "SENT THIS RUN" : "SEEN THIS RUN", b, C_WHITE); y += 32;
+    xl_row(y, linked ? "SENT THIS RUN" : "SEEN THIS RUN", b, C_WHITE); y += dy;
     snprintf(b, sizeof(b), "%lu", (unsigned long)f->session);
-    xl_row(y, "SESSION APS", b, C_WHITE); y += 32;
+    xl_row(y, "SESSION APS", b, C_WHITE); y += dy;
     snprintf(b, sizeof(b), "%lu", (unsigned long)st->captures);
-    xl_row(y, "CAPTURES", b, st->captures ? C_MAG : C_WHITE); y += 32;
+    xl_row(y, "CAPTURES", b, st->captures ? C_MAG : C_WHITE); y += dy;
+    if (st->gps > 0) snprintf(b, sizeof(b), "FIX, %u SATS", st->gps_sats);
+    else if (st->gps == 0) snprintf(b, sizeof(b), "NO FIX, %u IN VIEW", st->gps_sats);
+    else snprintf(b, sizeof(b), "NONE");
+    xl_row(y, "GPS", b, st->gps > 0 ? C_GREEN : st->gps == 0 ? C_AMBER : C_DIM); y += dy;
     if (st->batt_pct >= 0) snprintf(b, sizeof(b), "%d%%", st->batt_pct);
     else snprintf(b, sizeof(b), "USB POWER");
     xl_row(y, "BATTERY", b, st->batt_pct < 0 ? C_DIM : st->batt_pct > 40 ? C_GREEN : st->batt_pct > 15 ? C_AMBER : C_RED);
-    if (f->touch) text_ex(&font_small, (W - text_w(&font_small, "HOLD THE SCREEN TO GO DARK", 1)) / 2, 456,
+    if (f->touch) text_ex(&font_small, (W - text_w(&font_small, "HOLD THE SCREEN TO GO DARK", 1)) / 2, 458,
                           "HOLD THE SCREEN TO GO DARK", 1, C_FAINT, C_FAINT, SOLID, 16);
     xl_dots(f, 471);
 }

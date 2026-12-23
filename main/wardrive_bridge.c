@@ -83,7 +83,7 @@
 
 static const char *TAG = "WardriveESP";
 
-#define FW_VERSION     "1.7.12"
+#define FW_VERSION     "1.7.16"
 // Shown by `info` and the boot log only. Never part of FW_VERSION: the apps compare versions number by number, so
 // "1.6.6-dev" would read as 1.6.0 and get offered the published firmware as an "update".
 #if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
@@ -804,6 +804,8 @@ static volatile int    s_gps_sats = 0;
 static volatile bool   s_gps_dirty = false;   // a new valid fix parsed since the last WD:GPS emit
 static volatile uint32_t s_gps_fix_ms = 0;    // when the last valid fix was parsed (offline run rows)
 static volatile float  s_gps_hdop = 0;
+static volatile uint32_t s_gps_heard_ms = 0;  // the last GGA / RMC sentence (the screen: a module still talking)
+static volatile int    s_gps_in_view = 0;     // GGA's satellite count while there is no fix yet
 
 // Fixed-point format a signed double into `buf` with `dec` fractional digits (scale = 10^dec), using only
 // integer printf conversions — the firmware may be built with newlib's nano formatting, which drops %f, so
@@ -847,6 +849,7 @@ static void handle_nmea(char *line) {
     bool rmc = (strncmp(type, "RMC", 3) == 0);
     if (!gga && !rmc) return;
     s_gps_talking = true;
+    s_gps_heard_ms = (uint32_t)(esp_timer_get_time() / 1000);
     char *star = strchr(line, '*'); if (star) *star = '\0';   // drop the *CS checksum
     // Split on commas, preserving empty fields (strtok would collapse them — NMEA has many).
     char *f[20]; int nf = 0; f[nf++] = line;
@@ -854,6 +857,7 @@ static void handle_nmea(char *line) {
 
     double lat, lon;
     if (gga) {
+        if (nf >= 8) s_gps_in_view = atoi(f[7]);
         if (nf < 10 || atoi(f[6]) <= 0) return;  // fix quality 0 = no fix
         lat = nmea_coord(f[2], f[3]); lon = nmea_coord(f[4], f[5]);
         if (lat == 0 && lon == 0) return;
@@ -3716,6 +3720,14 @@ static void lcd_fill(lcd_status_t *st) {
     uint32_t wait_bytes;
     sdrun_pending(&st->sd_waiting, &wait_bytes);
     sdx_fill(st);
+#if CONFIG_WARDRIVEESP_GPS_ENABLE
+    uint32_t heard = s_gps_heard_ms, now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (heard && now_ms - heard < 5000) {
+        st->gps = gps_fix_now() ? 1 : 0;
+        int n = st->gps ? s_gps_sats : s_gps_in_view;
+        st->gps_sats = (uint8_t)(n < 0 ? 0 : n > 99 ? 99 : n);
+    }
+#endif
     OTA_FILL(st);
 }
 #endif

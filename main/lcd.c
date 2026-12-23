@@ -1030,7 +1030,8 @@ bool lcd_probe_ws35(void) {
     i2c_wr(s_tca, 0x01, out | 0x02);  vTaskDelay(pdMS_TO_TICKS(120));
 
     spi_bus_config_t sb = { .mosi_io_num = WS35_MOSI, .miso_io_num = -1, .sclk_io_num = WS35_SCLK, .quadwp_io_num = -1,
-                            .quadhd_io_num = -1, .max_transfer_sz = LCD_W * SH * 2 + 16 };
+                            .quadhd_io_num = -1, .max_transfer_sz = LCD_W * SH * 2 + 16,
+                            .isr_cpu_id = ESP_INTR_CPU_AFFINITY_0 };   // the core lcd_task is pinned to (lcd_start)
     if (spi_bus_initialize(HOST, &sb, SPI_DMA_CH_AUTO) != ESP_OK) return false;
     s_bus = true;
     esp_lcd_panel_io_spi_config_t ioc = { .cs_gpio_num = -1, .dc_gpio_num = WS35_DC, .spi_mode = 0,
@@ -1140,6 +1141,7 @@ static void gather(lcd_frame_t *f, uint32_t now) {
     f->w = s_panel->w;
     f->h = s_panel->h;
     f->st.batt_pct = -1;
+    f->st.gps = -1;
     if (s_fill) s_fill(&f->st);
     f->now = now;
     f->t0 = s_t0;
@@ -1271,7 +1273,15 @@ void lcd_start(const char *board, const char *version, lcd_fill_fn fill_fn) {
     cmd(0x29, NULL, 0);
     lcd_bus_unlock();
     backlight(BL_ON);
+#if CONFIG_IDF_TARGET_ESP32S3
+    // On the SPI interrupt's core. render_io spins until a strip's done callback, then asks esp_lcd for the bus at
+    // once; from the other core that request could land while the interrupt was still letting the bus go, and the bus
+    // lock ended up held with nobody to wake: the screen froze on the splash for good (bench, 2026-11-11, JTAG).
+    // On one core the interrupt always finishes first.
+    if (xTaskCreatePinnedToCore(lcd_task, "wd_lcd", 4096, NULL, 1, &s_task, 0) != pdPASS) { s_task = NULL; return; }
+#else
     if (xTaskCreate(lcd_task, "wd_lcd", 4096, NULL, 1, &s_task) != pdPASS) { s_task = NULL; return; }
+#endif
     ESP_LOGI(TAG, "lcd: %s running", s_panel->name);
 }
 

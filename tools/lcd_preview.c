@@ -83,6 +83,8 @@ int main(int argc, char **argv) {
     f.session = 1287;
     f.run = 412;
     f.fresh = 12;
+    f.st.gps = 1;
+    f.st.gps_sats = 9;
     save(dir, "2-dashboard", &f);
     save_pages(dir, "2-dashboard", &f);
     // Linked over Bluetooth: a long holder name, a long single word, and a short one.
@@ -107,7 +109,19 @@ int main(int argc, char **argv) {
     f.fresh = 0;
     f.st.captures = 0;
     f.st.batt_pct = 12;
+    f.st.gps = -1;
+    f.st.no_slot = true;
     save(dir, "3-dashboard-idle", &f);
+    save_pages(dir, "3-dashboard-idle", &f);
+    f.st.no_slot = false;
+    f.st.gps = 0;
+    f.st.gps_sats = 4;
+    f.st.sd_wait_gps = true;
+    save(dir, "3a-dashboard-nofix", &f);
+    save_pages(dir, "3a-dashboard-nofix", &f);
+    f.st.sd_wait_gps = false;
+    f.st.gps = 1;
+    f.st.gps_sats = 7;
     f.st.sd_log = true;   // no phone, saving to the card
     f.st.sd_rows = 38412;
     f.st.sd_waiting = 3;
@@ -117,6 +131,7 @@ int main(int argc, char **argv) {
     f.session = 2871;
     f.fresh = 9;
     save(dir, "3b-dashboard-saving", &f);
+    save_pages(dir, "3b-dashboard-saving", &f);
     f.st.sd_log = false;   // a phone linked, capture mode with two handshakes
     f.st.ble = true;
     strcpy(f.st.mode, "CAP");
