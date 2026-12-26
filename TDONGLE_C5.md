@@ -42,9 +42,11 @@ and watching memory (see "Memory" below).
   - `board_detect` returns `BOARD_TDONGLE_C5`.
   - If you'd rather have a runtime fingerprint, the TF CS on 23 reads pulled up here (logged at boot). I haven't
     worked out a signature that safely tells it apart from the Koko/AWOK/Mini, so I didn't try.
-- **No raw transmit.** Upstream 1.7.16 adds a `tx` command that sends any 802.11 frame the host hands it, with a
-  spoofed source, and overrides the Wi-Fi library's check on raw frames to allow it. This build leaves all of that out
-  (and `tx=1` out of `WD:CAPS`).
+- **Raw transmit (`tx`).** Upstream 1.7.16's `tx` command is kept: it sends any 802.11 frame the host hands it as hex,
+  on a given channel, `n` times. The board builds nothing itself; the frame comes from the app. It needs the Wi-Fi
+  library's raw-frame source check overridden (a global `ieee80211_raw_frame_sanity_check` that returns 0, plus
+  `-Wl,--allow-multiple-definition` in `main/CMakeLists.txt`), so a spoofed-source frame actually leaves the radio.
+  `WD:CAPS` carries `tx=1`.
 - **Board id appended at the end of `board_t`**, after upstream's own boards (after `BOARD_LILYGO_TDISPLAY_C5`, 13, new in 1.7.12), so the
   advert's board byte for existing boards doesn't move: the T-Dongle is 14. If upstream adds another board, it takes 14
   as well, and the next merge moves this one up again. CAPS sends
