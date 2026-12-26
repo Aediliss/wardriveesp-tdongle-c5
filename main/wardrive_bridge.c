@@ -634,6 +634,13 @@ static void coproc_info(void);
 
 // One WD:CAPS per host, each naming the transport it is sent on. A board with a ring adds led=ring<N>, one with a
 // battery gauge batt=1.
+// The T-Dongle build sends ota=0 on the Bluetooth line. Its FW_VERSION is upstream's, so the app would otherwise offer
+// the published firmware as an update, and that has no T-Dongle screen or LED. ota_begin refuses it as well.
+#if CONFIG_WARDRIVEESP_BOARD_TDONGLE_C5
+#define OTA_OVER(sink) ((sink) != SINK_BLE)
+#else
+#define OTA_OVER(sink) true
+#endif
 static void send_caps_to(uint8_t sinks) {
     static const uint8_t EACH[] = { SINK_BLE, SINK_USB, SINK_UART };
     char buf[384];
@@ -651,8 +658,8 @@ static void send_caps_to(uint8_t sinks) {
             sdrun_space(&total_mb, &free_mb);
             snprintf(extra + strlen(extra), sizeof(extra) - strlen(extra), "sd=1 sd_free_mb=%lu ", (unsigned long)free_mb);
         }
-        int len = snprintf(buf, sizeof(buf), "WD:CAPS fw=%s chip=%s bands=%s ota=1 bt=1 gps=%d cap=1 tx=1 usb=1 csi=%d %slink=%s chans=",
-                           FW_VERSION, CONFIG_IDF_TARGET, s_has_5g ? "2g,5g" : "2g", s_gps_present ? 1 : 0,
+        int len = snprintf(buf, sizeof(buf), "WD:CAPS fw=%s chip=%s bands=%s ota=%d bt=1 gps=%d cap=1 tx=1 usb=1 csi=%d %slink=%s chans=",
+                           FW_VERSION, CONFIG_IDF_TARGET, s_has_5g ? "2g,5g" : "2g", OTA_OVER(EACH[i]) ? 1 : 0, s_gps_present ? 1 : 0,
                            CSI_SUPPORTED ? 1 : 0, extra, sink_name(EACH[i]));
         format_channel_list(buf, len, sizeof(buf), s_supported, s_supported_n);
         send_line_to(EACH[i], "%s", buf);
@@ -2407,6 +2414,7 @@ static void ota_task(void *arg) {
 // what they hold, then sets up the update and replies WD:OTA ready.
 static void ota_begin(const char *args) {
     const uint8_t src = s_cmd_src;
+    if (!OTA_OVER(src)) { send_line_to(src, "WD:OTA error=usb_only"); return; }   // T-Dongle build (send_caps_to)
     if (s_ota_active) { send_line_to(src, "WD:OTA error=busy"); return; }
     unsigned long size = strtoul(args, NULL, 10);
     s_ota_part = esp_ota_get_next_update_partition(NULL);

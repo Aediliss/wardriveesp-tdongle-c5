@@ -159,6 +159,8 @@ Space-separated `key=value` pairs. Ignore unknown keys.
 ## Firmware update (1.2+)
 
 Boards that send `ota=1` in `WD:CAPS` accept a new app image over BLE, and from 1.6 over a USB session (see "USB").
+The T-Dongle C5 build in this repository sends `ota=0` over BLE and answers `ota begin` there with
+`WD:OTA error=usb_only`. Over USB it sends `ota=1` and takes updates as usual.
 
 1. Phone sends `ota begin <size>` (bytes of the app image, e.g. `wardrive_bridge.bin`). The board stops scanning
    and replies `WD:OTA ready window=<bytes> size=<bytes>`, or `WD:OTA error=<reason>`. `size` (1.6.3+) is the

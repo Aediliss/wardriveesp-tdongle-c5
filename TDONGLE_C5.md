@@ -3,10 +3,10 @@
 Changes to the 1.7.16 source zip from rocketgod.dev/WardriveESP. Take it whole, in part, or rewrite it however
 suits the codebase. It's MIT like the rest.
 
-**Status: still testing.** It runs on T-Dongle C5s with both chip revisions (ESP32-C5 rev 1.2 and rev 1.0). The
-screen, the LED and the button all work, and the dongles link and scan with Wardrive Go. The merged image has been
-flashed with a full erase, as the web flasher does, and boots with default settings. I'm still running longer drives
-and watching memory (see "Memory" below).
+**Status: still testing. This 1.7.16 build has been compiled but not yet run on a dongle.** The builds before it, up to
+1.7.12, run on T-Dongle C5s with both chip revisions (ESP32-C5 rev 1.2 and rev 1.0): the screen, the LED and the button
+all work, and the dongles link and scan with Wardrive Go. I'm still running longer drives and watching memory (see
+"Memory" below).
 
 ## What it does
 
@@ -54,8 +54,11 @@ and watching memory (see "Memory" below).
   in `ext_build` and to `board_pin_busy` (0-7, 10, 23, 28).
 - **Start order:** in `board_init`, `lcd_start`, then `led_start` (APA102 path, no RMT channel; its 3.5 KB task also
   polls the button).
-- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays upstream's (`1.7.16`), so the app's update check is
-  unaffected.
+- **`FW_TAG` is `" tdongle"`** in this build. `FW_VERSION` stays upstream's (`1.7.16`).
+- **No firmware updates over Bluetooth (since 1.7.16-tdongle.1).** The version number is upstream's, so when a newer
+  WardriveESP came out, Wardrive Go offered it to T-Dongles too, and installing it left the screen blank. The
+  Bluetooth `WD:CAPS` line now says `ota=0`, and `ota begin` over Bluetooth gets `WD:OTA error=usb_only`. USB is
+  unchanged (`ota=1`), and doesn't check whose image it gets: a stock image sent over USB still replaces this build.
 - **Picking a board by hand (1.7.10):** in a T-Dongle build there's nothing to pick. `board_init` skips both the
   hand-picked path and the probes, and `picked` stays `BOARD_NONE`.
 - **Diff by file:** `Kconfig.projbuild`, `lcd.c/.h`, `lcd_draw.c`, `wardrive_bridge.c` (about 110 lines),

@@ -27,7 +27,8 @@ RocketGod's own README for WardriveESP is [README.md](../README.md).
 
 ## Status
 
-It runs on six T-Dongle C5s and links and scans with Wardrive Go. Still being checked:
+**The 1.7.16 build has been compiled but not yet run on a dongle.** The builds before it, up to 1.7.12, run on T-Dongle
+C5s and link and scan with Wardrive Go. Still being checked:
 
 - **Memory over long drives.** Since 1.7.12 the dongle's 8 MB of PSRAM takes the big buffers: about 75 KB of
   internal RAM free in a USB session (26-29 KB on 1.7.11). No reboots so far.
@@ -46,8 +47,17 @@ Grab the images from [Releases](https://github.com/Aediliss/wardriveesp-tdongle-
   On ESP32-C5 rev 1.0 chips, hold BOOT while plugging in, add `--before no-reset`, and leave out `--erase-all`: a
   full-chip erase drops their USB connection.
 
-**Accepting a firmware update in Wardrive Go installs stock WardriveESP.** The board keeps working, but the screen and
-LED go unused.
+### Updates
+
+**From 1.7.16-tdongle.1, this build doesn't take firmware updates over Bluetooth.** It tells Wardrive Go so, and refuses
+one if it's sent anyway. Before that, updating in the app installed stock WardriveESP, which leaves the screen blank.
+
+- **Coming from 1.7.12 or older:** decline the update in Wardrive Go, and install this build over USB or from the web
+  flasher. The older builds still accept stock firmware over Bluetooth.
+- **Screen already blank after an app update?** Install this build over USB the same way. It brings the screen back.
+- **Later versions:** get them from [Releases](https://github.com/Aediliss/wardriveesp-tdongle-c5/releases) and install
+  them over USB. USB takes any WardriveESP image, so use the `tdongle_c5` one: a stock image sent over USB, by an app
+  or by hand, still replaces this build.
 
 ## Build
 
